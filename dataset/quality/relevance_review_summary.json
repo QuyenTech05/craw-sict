@@ -1,0 +1,100 @@
+{
+  "status": "mixed_reviewed_silver",
+  "human_gold_count": 0,
+  "reviewed_pairs": 12993,
+  "ai_source_review_pairs": 30,
+  "metadata_rule_review_pairs": 12963,
+  "changed_pairs": 6392,
+  "rankers": {
+    "text": {
+      "reviewed": 6642,
+      "metadata_rule_review": 6612,
+      "changed": 5260,
+      "ai_source_review": 30,
+      "pending": 44399,
+      "pending_unjudged": 19496,
+      "pending_silver": 24903,
+      "all_pairs": 51041,
+      "splits": {
+        "train": {
+          "queries": 327,
+          "pairs": 5088
+        },
+        "valid": {
+          "queries": 69,
+          "pairs": 1126
+        },
+        "test": {
+          "queries": 70,
+          "pairs": 1071
+        }
+      },
+      "label_distribution": {
+        "None": 19496,
+        "1": 19815,
+        "0": 10887,
+        "3": 682,
+        "2": 161
+      }
+    },
+    "image": {
+      "reviewed": 3175,
+      "metadata_rule_review": 3175,
+      "changed": 1132,
+      "pending": 15,
+      "pending_silver": 15,
+      "all_pairs": 3190,
+      "splits": {
+        "train": {
+          "queries": 29,
+          "pairs": 822
+        },
+        "valid": {
+          "queries": 6,
+          "pairs": 158
+        },
+        "test": {
+          "queries": 6,
+          "pairs": 108
+        }
+      },
+      "label_distribution": {
+        "0": 2562,
+        "3": 628
+      }
+    },
+    "video": {
+      "reviewed": 3176,
+      "metadata_rule_review": 3176,
+      "changed": 0,
+      "all_pairs": 3176,
+      "splits": {
+        "train": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "valid": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "test": {
+          "queries": 0,
+          "pairs": 0
+        }
+      },
+      "label_distribution": {
+        "0": 2595,
+        "1": 524,
+        "3": 57
+      }
+    }
+  },
+  "human_review_queue_pairs": 10193,
+  "reference_corrections": 7,
+  "limitations": [
+    "Metadata review only verifies requested source, publication year/date or frame timestamp, not visual semantics.",
+    "No human annotation; unreviewed labels remain silver or unjudged.",
+    "NPZ and candidate audit in eval/ltr_training_v1 remain historical v1 baseline.",
+    "Excluded groups stay excluded even if review discovers new grades."
+  ]
+}

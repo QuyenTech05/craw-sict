@@ -1,0 +1,756 @@
+{
+  "label_status": "mixed_reviewed_silver",
+  "golden_queries": 1000,
+  "rankers": {
+    "text": {
+      "all_pairs": 51041,
+      "feature_names": [
+        "dense_score",
+        "dense_rank",
+        "bm25_score",
+        "bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "keyword_proximity",
+        "year_match",
+        "query_has_date",
+        "concept_match_count",
+        "query_has_concept",
+        "graph_score",
+        "graph_rank"
+      ],
+      "splits": {
+        "train": {
+          "queries": 327,
+          "pairs": 5088
+        },
+        "valid": {
+          "queries": 69,
+          "pairs": 1126
+        },
+        "test": {
+          "queries": 70,
+          "pairs": 1071
+        }
+      }
+    },
+    "image": {
+      "all_pairs": 3190,
+      "feature_names": [
+        "dense_score",
+        "dense_rank",
+        "caption_bm25_score",
+        "caption_bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "year_match",
+        "query_has_date"
+      ],
+      "splits": {
+        "train": {
+          "queries": 29,
+          "pairs": 822
+        },
+        "valid": {
+          "queries": 6,
+          "pairs": 158
+        },
+        "test": {
+          "queries": 6,
+          "pairs": 108
+        }
+      }
+    },
+    "video": {
+      "all_pairs": 3176,
+      "feature_names": [
+        "dense_score",
+        "dense_rank",
+        "caption_bm25_score",
+        "caption_bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "year_match",
+        "query_has_date",
+        "timestamp_distance"
+      ],
+      "splits": {
+        "train": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "valid": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "test": {
+          "queries": 0,
+          "pairs": 0
+        }
+      }
+    }
+  },
+  "source_manifest": {
+    "version": "ltr_training_v1",
+    "label_status": "silver_rule",
+    "complete_collection": true,
+    "golden_queries": 1000,
+    "eligible_queries": 910,
+    "collected_queries": 910,
+    "rankable_queries": 529,
+    "candidate_labels_all": {
+      "None": 25886,
+      "3": 1367,
+      "1": 20339,
+      "0": 9654,
+      "2": 161
+    },
+    "query_decisions": {
+      "rankable": 529,
+      "protected_eval_overlap": 321,
+      "no_retrieved_positive": 31,
+      "no_ranking_preference": 29,
+      "audio_unavailable": 40,
+      "no_verified_answer": 50
+    },
+    "protected_eval_files": {
+      "eval/compare_q12.jsonl": "0a3bd15cb42cb35fb6cb4d4795fc98eae0d55519f44343897b32b292270c0316",
+      "eval/golden_v2.jsonl": "ec7bda253d816312d8b7bdded22dcb75371a250702fb29aa7c2014c1868ec6fb",
+      "eval/list_v1.jsonl": "1977ece603f1fc48663a9ee50f42f0f891cc3d1c151c24c9a1841248438e415a",
+      "eval/list_v2.jsonl": "58d408cb7c7cc4808fff8a6f1a79ec1b117553a97306029dbaab6e0c720ff500",
+      "eval/media_v1.jsonl": "316a0fd18f6c115cb9fbc2a35e2e722ba1a7792443ff45ae87480fb5ce7e6196",
+      "eval/multimodal_v1.jsonl": "88420ea48c9caa46b82876d6aebd3ce30258e5f238ff5c2daff2ea6d02bc66f6",
+      "eval/multimodal_v1_draft.jsonl": "edf909cb82e1f3fec02bfb8ac1e7c3b100ac1a3d9e9018c5c60cb57e6840b1b8",
+      "eval/person_v1.jsonl": "69fc903e48d95e7410550879e3eea4c8679855a17362fd972e9fa87ee2c4a938"
+    },
+    "golden_sha256": "61ecafcc7f5883bb6f6c5f837e93c21593e00a5e3a0feb090677ef63b87190c8",
+    "checkpoint_sha256": "a9676afae5e80f2317a1d65d663eb1d2f9b277fa8ea98bc4332ea02896a9abe3",
+    "collector_sha256": "3c33890aee9d5b8c0f3c51768d4ef1b1cb2503dd4dbf31545defe527405b19b4",
+    "exporter_sha256": "750affd25c039806b3b39469db2ba54d84f853549eda2f8496f549feefe74aad",
+    "connected_groups": 609,
+    "quarantined_groups": 77,
+    "split_target": {
+      "train": 0.7,
+      "valid": 0.15,
+      "test": 0.15
+    },
+    "split_seed": 20261130,
+    "feature_names": {
+      "text": [
+        "dense_score",
+        "dense_rank",
+        "bm25_score",
+        "bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "keyword_proximity",
+        "year_match",
+        "query_has_date",
+        "concept_match_count",
+        "query_has_concept",
+        "graph_score",
+        "graph_rank"
+      ],
+      "image": [
+        "dense_score",
+        "dense_rank",
+        "caption_bm25_score",
+        "caption_bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "year_match",
+        "query_has_date"
+      ],
+      "video": [
+        "dense_score",
+        "dense_rank",
+        "caption_bm25_score",
+        "caption_bm25_rank",
+        "rrf_score",
+        "rrf_rank",
+        "retrieval_agreement",
+        "keyword_coverage",
+        "title_coverage",
+        "exact_phrase",
+        "year_match",
+        "query_has_date",
+        "timestamp_distance"
+      ]
+    },
+    "rankers": {
+      "text": {
+        "train": {
+          "queries": 341,
+          "pairs": 14010,
+          "labels": {
+            "0": 2419,
+            "1": 11200,
+            "2": 39,
+            "3": 352
+          },
+          "missing_features": {
+            "dense_score": 6867,
+            "dense_rank": 6867,
+            "bm25_score": 7663,
+            "bm25_rank": 7663,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "keyword_proximity": 92,
+            "year_match": 9028,
+            "query_has_date": 0,
+            "concept_match_count": 0,
+            "query_has_concept": 0,
+            "graph_score": 7827,
+            "graph_rank": 7827
+          }
+        },
+        "valid": {
+          "queries": 73,
+          "pairs": 2811,
+          "labels": {
+            "0": 383,
+            "1": 2338,
+            "2": 1,
+            "3": 89
+          },
+          "missing_features": {
+            "dense_score": 1319,
+            "dense_rank": 1319,
+            "bm25_score": 1482,
+            "bm25_rank": 1482,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "keyword_proximity": 21,
+            "year_match": 1688,
+            "query_has_date": 0,
+            "concept_match_count": 0,
+            "query_has_concept": 0,
+            "graph_score": 1550,
+            "graph_rank": 1550
+          }
+        },
+        "test": {
+          "queries": 73,
+          "pairs": 3199,
+          "labels": {
+            "0": 513,
+            "1": 2603,
+            "2": 1,
+            "3": 82
+          },
+          "missing_features": {
+            "dense_score": 1621,
+            "dense_rank": 1621,
+            "bm25_score": 1755,
+            "bm25_rank": 1755,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "keyword_proximity": 18,
+            "year_match": 2254,
+            "query_has_date": 0,
+            "concept_match_count": 0,
+            "query_has_concept": 0,
+            "graph_score": 1817,
+            "graph_rank": 1817
+          }
+        }
+      },
+      "image": {
+        "train": {
+          "queries": 30,
+          "pairs": 1031,
+          "labels": {
+            "0": 770,
+            "3": 261
+          },
+          "missing_features": {
+            "dense_score": 301,
+            "dense_rank": 301,
+            "caption_bm25_score": 705,
+            "caption_bm25_rank": 705,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 761,
+            "query_has_date": 0
+          }
+        },
+        "valid": {
+          "queries": 6,
+          "pairs": 206,
+          "labels": {
+            "0": 135,
+            "3": 71
+          },
+          "missing_features": {
+            "dense_score": 61,
+            "dense_rank": 61,
+            "caption_bm25_score": 125,
+            "caption_bm25_rank": 125,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 160,
+            "query_has_date": 0
+          }
+        },
+        "test": {
+          "queries": 6,
+          "pairs": 194,
+          "labels": {
+            "0": 139,
+            "3": 55
+          },
+          "missing_features": {
+            "dense_score": 51,
+            "dense_rank": 51,
+            "caption_bm25_score": 133,
+            "caption_bm25_rank": 133,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 76,
+            "query_has_date": 0
+          }
+        }
+      },
+      "video": {
+        "train": {
+          "queries": 0,
+          "pairs": 0,
+          "labels": {},
+          "missing_features": {
+            "dense_score": 0,
+            "dense_rank": 0,
+            "caption_bm25_score": 0,
+            "caption_bm25_rank": 0,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 0,
+            "query_has_date": 0,
+            "timestamp_distance": 0
+          }
+        },
+        "valid": {
+          "queries": 0,
+          "pairs": 0,
+          "labels": {},
+          "missing_features": {
+            "dense_score": 0,
+            "dense_rank": 0,
+            "caption_bm25_score": 0,
+            "caption_bm25_rank": 0,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 0,
+            "query_has_date": 0,
+            "timestamp_distance": 0
+          }
+        },
+        "test": {
+          "queries": 0,
+          "pairs": 0,
+          "labels": {},
+          "missing_features": {
+            "dense_score": 0,
+            "dense_rank": 0,
+            "caption_bm25_score": 0,
+            "caption_bm25_rank": 0,
+            "rrf_score": 0,
+            "rrf_rank": 0,
+            "retrieval_agreement": 0,
+            "keyword_coverage": 0,
+            "title_coverage": 0,
+            "exact_phrase": 0,
+            "year_match": 0,
+            "query_has_date": 0,
+            "timestamp_distance": 0
+          }
+        }
+      }
+    },
+    "limitations": [
+      "rule-based relevance; requires human review for gold",
+      "offline retrieval feature semantics; verify production parity before serving",
+      "text-to-media only; no audio index",
+      "video caption ranks expanded to frames; timestamp feature reflects explicit query timestamp"
+    ]
+  },
+  "review": {
+    "status": "mixed_reviewed_silver",
+    "human_gold_count": 0,
+    "reviewed_pairs": 12993,
+    "ai_source_review_pairs": 30,
+    "metadata_rule_review_pairs": 12963,
+    "changed_pairs": 6392,
+    "rankers": {
+      "text": {
+        "reviewed": 6642,
+        "metadata_rule_review": 6612,
+        "changed": 5260,
+        "ai_source_review": 30,
+        "pending": 44399,
+        "pending_unjudged": 19496,
+        "pending_silver": 24903,
+        "all_pairs": 51041,
+        "splits": {
+          "train": {
+            "queries": 327,
+            "pairs": 5088
+          },
+          "valid": {
+            "queries": 69,
+            "pairs": 1126
+          },
+          "test": {
+            "queries": 70,
+            "pairs": 1071
+          }
+        },
+        "label_distribution": {
+          "None": 19496,
+          "1": 19815,
+          "0": 10887,
+          "3": 682,
+          "2": 161
+        }
+      },
+      "image": {
+        "reviewed": 3175,
+        "metadata_rule_review": 3175,
+        "changed": 1132,
+        "pending": 15,
+        "pending_silver": 15,
+        "all_pairs": 3190,
+        "splits": {
+          "train": {
+            "queries": 29,
+            "pairs": 822
+          },
+          "valid": {
+            "queries": 6,
+            "pairs": 158
+          },
+          "test": {
+            "queries": 6,
+            "pairs": 108
+          }
+        },
+        "label_distribution": {
+          "0": 2562,
+          "3": 628
+        }
+      },
+      "video": {
+        "reviewed": 3176,
+        "metadata_rule_review": 3176,
+        "changed": 0,
+        "all_pairs": 3176,
+        "splits": {
+          "train": {
+            "queries": 0,
+            "pairs": 0
+          },
+          "valid": {
+            "queries": 0,
+            "pairs": 0
+          },
+          "test": {
+            "queries": 0,
+            "pairs": 0
+          }
+        },
+        "label_distribution": {
+          "0": 2595,
+          "1": 524,
+          "3": 57
+        }
+      }
+    },
+    "human_review_queue_pairs": 10193,
+    "reference_corrections": 7,
+    "limitations": [
+      "Metadata review only verifies requested source, publication year/date or frame timestamp, not visual semantics.",
+      "No human annotation; unreviewed labels remain silver or unjudged.",
+      "NPZ and candidate audit in eval/ltr_training_v1 remain historical v1 baseline.",
+      "Excluded groups stay excluded even if review discovers new grades."
+    ]
+  },
+  "media_url_audit": {
+    "golden": {
+      "scope": "golden",
+      "unique_url_kind_pairs": 154,
+      "checked": 154,
+      "counts": {
+        "article/article_http_ok": 77,
+        "image/image_http_ok": 60,
+        "video/embed_page_http_ok": 17
+      },
+      "note": "HTTP success for video embed does not verify playback; no media bodies stored."
+    },
+    "all": {
+      "scope": "all",
+      "unique_url_kind_pairs": 2619,
+      "checked": 2619,
+      "counts": {
+        "article/article_http_ok": 692,
+        "image/image_http_ok": 1910,
+        "video/embed_page_http_ok": 17
+      },
+      "note": "HTTP success for video embed does not verify playback; no media bodies stored."
+    }
+  },
+  "quality_finalization": {
+    "status": "passed",
+    "golden_queries": 1000,
+    "categories": {
+      "fact": 250,
+      "event": 100,
+      "entity": 150,
+      "multi_hop": 100,
+      "list": 80,
+      "temporal": 70,
+      "image": 60,
+      "video": 60,
+      "audio": 40,
+      "ambiguous_oos": 50,
+      "alias_typo": 40
+    },
+    "all_pairs": 57407,
+    "splits": {
+      "text": {
+        "train": {
+          "queries": 327,
+          "pairs": 5088
+        },
+        "valid": {
+          "queries": 69,
+          "pairs": 1126
+        },
+        "test": {
+          "queries": 70,
+          "pairs": 1071
+        }
+      },
+      "image": {
+        "train": {
+          "queries": 29,
+          "pairs": 822
+        },
+        "valid": {
+          "queries": 6,
+          "pairs": 158
+        },
+        "test": {
+          "queries": 6,
+          "pairs": 108
+        }
+      },
+      "video": {
+        "train": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "valid": {
+          "queries": 0,
+          "pairs": 0
+        },
+        "test": {
+          "queries": 0,
+          "pairs": 0
+        }
+      }
+    },
+    "query_statuses": {
+      "rankable": 507,
+      "protected_eval_overlap": 321,
+      "protected_candidate_group_overlap": 2,
+      "no_retrieved_positive": 31,
+      "no_ranking_preference": 29,
+      "quality_no_ranking_preference": 20,
+      "audio_unavailable": 40,
+      "no_verified_answer": 50
+    },
+    "excluded_previously_eligible_pairs": {
+      "cross_split_positive_source": 10494,
+      "protected_candidate_source": 3800,
+      "protected_candidate_group_overlap": 87,
+      "quality_no_ranking_preference": 32
+    },
+    "quarantined_group_queries": [
+      "ltr-0145",
+      "ltr-0769"
+    ],
+    "reference_corrections": 7,
+    "invalid_references": 1,
+    "human_gold_count": 0,
+    "human_review_queue_pairs": 10193,
+    "checks": [
+      "original features and labels match candidate audit",
+      "protected evaluation hashes unchanged",
+      "eligible candidate sources disjoint from protected eval",
+      "positive candidate source keys disjoint across splits",
+      "no eligible candidate references a positive source of another split",
+      "every eligible group has distinct grades and at least one grade >=2"
+    ],
+    "policy": "Evidence split first, then strongest relevance and split-normalized positive candidate frequency; conflicting pairs retained for audit but excluded from ranking. Shared grade-zero-only sources can remain.",
+    "limitations": [
+      "Silver and AI/metadata review; no human Gold",
+      "Video playback and visual semantics not verified",
+      "No independent indexed videos or audio",
+      "Offline-serving feature parity unverified"
+    ]
+  },
+  "video_oembed_audit": {
+    "note": "oEmbed metadata does not prove playback or timestamp validity",
+    "results": [
+      {
+        "video_key": "7-IkcPCcihg",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "8j9mwtv_578",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "99Eo34FzjeY",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "KF4YmXyvjdI",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "MyQo-fkPZ4E",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "_a6y7Uki1Mk",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "bivqn1xnwEk",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "cGMaevQOV0M",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "cWt5L8Fjk1g",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "cpKs2zsmkjU",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "dxUZudPfEfI",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "kvrIktQw9nc",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "n19TL7jYAwQ",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "nhJyCMww-bo",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "niH5TvvPYxo",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "qoAY4zOWnW4",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      },
+      {
+        "video_key": "uiFGLGeHSzQ",
+        "http_status": 200,
+        "oembed_status": "metadata_available"
+      }
+    ]
+  },
+  "text_positive_source_audit": {
+    "pairs": 531,
+    "counts": {
+      "reference_literal_match": 401,
+      "partial_evidence_id_match": 35,
+      "publication_date_match": 95
+    },
+    "grade3_counts": {
+      "reference_literal_match": 401,
+      "publication_date_match": 95
+    },
+    "note": "Mechanical source checks; no semantic or human Gold certification. Grade 2 evidence ID check does not establish completeness."
+  }
+}

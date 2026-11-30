@@ -1,0 +1,90 @@
+{
+  "note": "oEmbed metadata does not prove playback or timestamp validity",
+  "results": [
+    {
+      "video_key": "7-IkcPCcihg",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "8j9mwtv_578",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "99Eo34FzjeY",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "KF4YmXyvjdI",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "MyQo-fkPZ4E",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "_a6y7Uki1Mk",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "bivqn1xnwEk",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "cGMaevQOV0M",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "cWt5L8Fjk1g",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "cpKs2zsmkjU",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "dxUZudPfEfI",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "kvrIktQw9nc",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "n19TL7jYAwQ",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "nhJyCMww-bo",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "niH5TvvPYxo",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "qoAY4zOWnW4",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    },
+    {
+      "video_key": "uiFGLGeHSzQ",
+      "http_status": 200,
+      "oembed_status": "metadata_available"
+    }
+  ]
+}

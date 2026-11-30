@@ -1,0 +1,101 @@
+{
+  "status": "passed",
+  "golden_queries": 1000,
+  "categories": {
+    "fact": 250,
+    "event": 100,
+    "entity": 150,
+    "multi_hop": 100,
+    "list": 80,
+    "temporal": 70,
+    "image": 60,
+    "video": 60,
+    "audio": 40,
+    "ambiguous_oos": 50,
+    "alias_typo": 40
+  },
+  "all_pairs": 57407,
+  "splits": {
+    "text": {
+      "train": {
+        "queries": 327,
+        "pairs": 5088
+      },
+      "valid": {
+        "queries": 69,
+        "pairs": 1126
+      },
+      "test": {
+        "queries": 70,
+        "pairs": 1071
+      }
+    },
+    "image": {
+      "train": {
+        "queries": 29,
+        "pairs": 822
+      },
+      "valid": {
+        "queries": 6,
+        "pairs": 158
+      },
+      "test": {
+        "queries": 6,
+        "pairs": 108
+      }
+    },
+    "video": {
+      "train": {
+        "queries": 0,
+        "pairs": 0
+      },
+      "valid": {
+        "queries": 0,
+        "pairs": 0
+      },
+      "test": {
+        "queries": 0,
+        "pairs": 0
+      }
+    }
+  },
+  "query_statuses": {
+    "rankable": 507,
+    "protected_eval_overlap": 321,
+    "protected_candidate_group_overlap": 2,
+    "no_retrieved_positive": 31,
+    "no_ranking_preference": 29,
+    "quality_no_ranking_preference": 20,
+    "audio_unavailable": 40,
+    "no_verified_answer": 50
+  },
+  "excluded_previously_eligible_pairs": {
+    "cross_split_positive_source": 10494,
+    "protected_candidate_source": 3800,
+    "protected_candidate_group_overlap": 87,
+    "quality_no_ranking_preference": 32
+  },
+  "quarantined_group_queries": [
+    "ltr-0145",
+    "ltr-0769"
+  ],
+  "reference_corrections": 7,
+  "invalid_references": 1,
+  "human_gold_count": 0,
+  "human_review_queue_pairs": 10193,
+  "checks": [
+    "original features and labels match candidate audit",
+    "protected evaluation hashes unchanged",
+    "eligible candidate sources disjoint from protected eval",
+    "positive candidate source keys disjoint across splits",
+    "no eligible candidate references a positive source of another split",
+    "every eligible group has distinct grades and at least one grade >=2"
+  ],
+  "policy": "Evidence split first, then strongest relevance and split-normalized positive candidate frequency; conflicting pairs retained for audit but excluded from ranking. Shared grade-zero-only sources can remain.",
+  "limitations": [
+    "Silver and AI/metadata review; no human Gold",
+    "Video playback and visual semantics not verified",
+    "No independent indexed videos or audio",
+    "Offline-serving feature parity unverified"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "pairs": 531,
+  "counts": {
+    "reference_literal_match": 401,
+    "partial_evidence_id_match": 35,
+    "publication_date_match": 95
+  },
+  "grade3_counts": {
+    "reference_literal_match": 401,
+    "publication_date_match": 95
+  },
+  "note": "Mechanical source checks; no semantic or human Gold certification. Grade 2 evidence ID check does not establish completeness."
+}

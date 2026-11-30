@@ -1,0 +1,11 @@
+{
+  "scope": "golden",
+  "unique_url_kind_pairs": 154,
+  "checked": 154,
+  "counts": {
+    "article/article_http_ok": 77,
+    "image/image_http_ok": 60,
+    "video/embed_page_http_ok": 17
+  },
+  "note": "HTTP success for video embed does not verify playback; no media bodies stored."
+}
