@@ -46,7 +46,7 @@ def query_cache_key(question: str, top_k: int, filters_key: str = "", index: str
         index = f"{index}|eval:{namespace}"
     if scope := OCR_CACHE_SCOPE.get():
         index = f"{index}|ocr:{scope}"
-    return "q:v14:" + hashlib.sha256(   # v14: không tái sử dụng cache trước khi ghi trạng thái ảnh
+    return "q:v15:" + hashlib.sha256(   # v15: ngữ cảnh parent mở rộng
         f"{question}\x00{top_k}\x00{filters_key}\x00{index}".encode()).hexdigest()
 
 
@@ -618,7 +618,10 @@ def retrieve(question: str, top_k: int = 5,
         rest = [h for h in linked if h not in lead]
         text_hits = query_rewriter.dedupe_hits(linked + text_hits if not has_text else lead + text_hits + rest)
     extra = list_neighbors(text_hits[:k], gc.list_neighbor_docs) if route.list_question and gc.list_neighbor_docs else []
-    tsrcs = text_sources(text_hits[:k] + extra)
+    from sict_crawler.service.retrieval import parent_context
+    selected = text_hits[:k] + extra
+    tsrcs = text_sources(parent_context.expand(
+        selected, qf, max_chars=parent_context.source_budget(len(selected) + len(msrcs), route.list_question)))
     route.inputs = [x for x, on in (("text", bool(question.strip())), ("image", bool(query_image_b64))) if on]
     route.outputs = [x for x, on in (("text", bool(tsrcs)), ("image", bool(msrcs))) if on]
     if retrieval_trace is not None:

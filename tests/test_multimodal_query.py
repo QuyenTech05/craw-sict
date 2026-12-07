@@ -165,3 +165,19 @@ def test_torch_image_failure_is_not_hidden_or_cached(mm, monkeypatch):
     assert text and not writes
     text, media, route = retriever.retrieve('', 5, 'AAAA')
     assert not text and not media and route.image_status == 'embedding_failed'
+
+
+def test_retrieve_expands_parent_after_ranking(mm, monkeypatch):
+    child = dict(url='https://x/vn/hoc-phi', title='Học phí', content='Mức học phí',
+                 score=.9, document_id=1, idx=1, chunk_id='c1', kind='text',
+                 heading_path=['Mức thu'], block_range=[1, 1])
+    sibling = dict(child, idx=2, chunk_id='c2', block_range=[2, 2],
+                   content='Chi tiết học kỳ', score=0)
+    monkeypatch.setattr(query_rewriter, 'hybrid_search_text', lambda *a, **k: [child])
+    monkeypatch.setattr(vector_store, 'scroll_text', lambda *a, **k: [sibling])
+    text, media, _ = retriever.retrieve('Học phí?', 5)
+    assert len(text) == 1
+    assert text[0].content == 'Mức học phí\n\nChi tiết học kỳ'
+    assert text[0].url == child['url'] and text[0].heading_path == child['heading_path']
+    assert text[0].cite == sources.text_sources([child])[0].cite
+    assert 'Chi tiết học kỳ' in sources.build_context(text, media)
