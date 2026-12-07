@@ -95,6 +95,7 @@ def prompt_cache_key(question: str, image_hash: str, context: str, index_fingerp
         _sha256(context or "")[:16],   # hash ngữ cảnh: filters khác → ngữ cảnh khác → key khác
         index_fingerprint,
         cfg.prompt_cache_template_version,
+        cfg.answer_prompt_mode,  # A/B/C không được dùng chung câu trả lời đã cache
     ]
     return f"{PROMPT_CACHE_VERSION}:prompt:{_sha256('|'.join(parts))}"
 

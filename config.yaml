@@ -109,6 +109,7 @@ llm:
   # model suy luận (glm-5.3, deepseek…) tiêu 300–700 token "suy nghĩ" trước khi trả lời: 256 → không còn chữ nào,
   # /chat rơi về echo ngữ cảnh (đo 2026-10-27, glm-5.3-flash-sale qua kiraai; tham số tắt suy luận bị bỏ qua)
   max_new_tokens: 2048
+  answer_prompt_mode: compact_tag # C; baseline (A), tag (B) để đối chứng
   source_chars: 2200        # 2026-11-03: vừa nguyên 1 đoạn (74% đoạn > 1500 ký tự)
   context_chars: 11000
   list_context_chars: 31000 # câu liệt kê: 10 nguồn × 2200 + đoạn liền kề

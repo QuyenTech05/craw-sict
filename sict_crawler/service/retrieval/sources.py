@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from html import escape
 
 from sict_crawler.core.config import get_settings
 from sict_crawler.model.schemas import Source
@@ -96,6 +97,76 @@ def build_context(tsrcs: list[Source], msrcs: list[Source],
     media_parts = _media_parts(msrcs, len(tsrcs) + 1, per)
     parts = media_parts + text_parts if media_first else text_parts + media_parts
     return "\n\n---\n\n".join(parts)
+
+
+# TAG tại biên generation: dùng nhãn cấu trúc đã được build_context dựng từ metadata,
+# và chú thích trực tiếp các cụm có nghĩa trong evidence. Không tác động retrieval/evidence.
+TAG_MAX_ADDED_CHARS = 800
+_DATE = r"(?:\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}|ngày\s+\d{1,2}\s+tháng\s+\d{1,2}(?:\s+năm\s+\d{4})?)"
+_TEXT_HEADER = re.compile(r"^\[\d+\] \((?:text|file)\) (?P<label>[^\n]+)$", re.M)
+_MEDIA_HEADER = re.compile(r"^Bài: (?P<label>[^\n]+?)(?= — (?:đăng ngày|\d+ (?:ảnh|video))|$)", re.M)
+_PUBLISHED = re.compile(r"(?P<date>\d{1,2}/\d{1,2}/\d{4})\)$")
+_PAGE = re.compile(r" — (trang \d+)$", re.I)
+_MEDIA_DATE = re.compile(r"^Bài: [^\n]+? — đăng ngày (?P<date>" + _DATE + r")", re.M)
+_OCR_LABEL = re.compile(r"^\[\d+\] \([^)]+\) (?P<ocr>chữ đọc từ ảnh \(OCR, có thể sai\):[^\n]*|phụ đề / chữ trong video \(máy đọc, có thể sai\):[^\n]*)", re.M)
+_USER_OCR = re.compile(r"^\[Chữ OCR từ ảnh người dùng[^\n]*\][\s\S]*", re.M)
+_DEADLINE = re.compile(r"\b(?:hạn(?: cuối| chót)?|chậm nhất|đến hết)\s*:?\s*(?:ngày\s+)?" + _DATE + r"\b", re.I)
+_INLINE_DATE = re.compile(r"(?<![\w/])" + _DATE + r"(?![\w/])", re.I)
+_TABLE = re.compile(r"\[Bảng: [^\]\n]+\]")
+_ENTITY = re.compile(r"\b(?:Trường CNTT\s*&\s*Truyền thông|Trường Công nghệ thông tin và Truyền thông|Đại học Công nghiệp Hà Nội|HaUI|SICT)\b", re.I)
+
+
+def tag_context(context: str) -> str:
+    """Chèn thẻ quanh span có sẵn; giữ nguyên evidence, số nguồn và thứ tự.
+
+    Ưu tiên provenance, sau đó mới tag thực thể/thời gian. Giới hạn overhead markup
+    theo độ dài context (tối đa 800 ký tự); không cắt nội dung để nhường chỗ cho tag.
+    Escape chữ nguồn để thẻ có sẵn trong tài liệu không giả làm thẻ hệ thống.
+    """
+    spans: list[tuple[int, int, str]] = []
+    remaining = min(TAG_MAX_ADDED_CHARS, max(80, len(context) // 10))
+
+    def add(start: int, end: int, name: str) -> None:
+        nonlocal remaining
+        cost = 2 * len(name) + 5
+        if start >= end or cost > remaining or any(start < b and end > a for a, b, _ in spans):
+            return
+        spans.append((start, end, name))
+        remaining -= cost
+
+    # OCR là bằng chứng chưa chắc chắn, bao cả nhãn gốc và chữ máy đọc.
+    for match in _USER_OCR.finditer(context):
+        add(*match.span(), "user_ocr")
+    for match in _OCR_LABEL.finditer(context):
+        add(*match.span("ocr"), "ocr")
+    for match in _TEXT_HEADER.finditer(context):
+        start, end = match.span("label")
+        label = match.group("label")
+        date = _PUBLISHED.search(label)
+        if date:
+            add(start + date.start("date"), start + date.end("date"), "published")
+            label = label[:date.start()].rstrip(" (")
+        page = _PAGE.search(label)
+        if page:
+            add(start + page.start(1), start + page.end(1), "page")
+            label = label[:page.start()]
+        add(start, start + len(label), "title")
+    for match in _MEDIA_HEADER.finditer(context):
+        add(*match.span("label"), "title")
+    for match in _MEDIA_DATE.finditer(context):
+        add(*match.span("date"), "published")
+    for pattern, name in ((_DEADLINE, "deadline"), (_TABLE, "table"),
+                          (_ENTITY, "entity"), (_INLINE_DATE, "date")):
+        for match in pattern.finditer(context):
+            add(*match.span(), name)
+    parts = []
+    cursor = 0
+    for start, end, name in sorted(spans):
+        parts.append(escape(context[cursor:start], quote=False))
+        parts.append(f"<{name}>{escape(context[start:end], quote=False)}</{name}>")
+        cursor = end
+    parts.append(escape(context[cursor:], quote=False))
+    return "".join(parts)
 
 
 # Phần đầu caption lặp lại header bài (doc_rules.image_caption_text: "Tiêu đề | Mục | dd/mm/yyyy. alt. OCR")

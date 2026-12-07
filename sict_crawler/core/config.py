@@ -229,6 +229,8 @@ class LlmConfig:
     prompt_cache_route_ttl: int = 86400         # PROMPT_CACHE_ROUTE_TTL_S (giây) — T1
     prompt_cache_prompt_ttl: int = 43200        # PROMPT_CACHE_PROMPT_TTL_S (giây) — T2
     prompt_cache_template_version: str = "v1"   # PROMPT_CACHE_TEMPLATE_VERSION — đổi prompt answer → bump
+    # A: baseline; B: TAG + prompt gốc; C: TAG + prompt rút gọn.
+    answer_prompt_mode: str = "compact_tag"
     # D27: ngân sách ngữ cảnh gửi LLM (ký tự) — mỗi nguồn tối đa source_chars, tổng ≈ context_chars (chia đều khi nhiều
     # nguồn). Trước đây LLM chỉ thấy 300 ký tự đầu mỗi đoạn (excerpt hiển thị trên UI).
     # 2026-11-03: 1500 → 2200 — 74% đoạn của index dài hơn 1500 ký tự (trung vị ~1940) nên phần lớn nguồn mất ~1/4
@@ -259,6 +261,9 @@ class LlmConfig:
             self.answer_with_image = _env_bool(os.environ["LLM_ANSWER_WITH_IMAGE"])
         if os.environ.get("LLM_REWRITE_QUERY"):
             self.rewrite_query = _env_bool(os.environ["LLM_REWRITE_QUERY"])
+        self.answer_prompt_mode = os.environ.get("LLM_ANSWER_PROMPT_MODE", self.answer_prompt_mode).strip().lower()
+        if self.answer_prompt_mode not in ("baseline", "tag", "compact_tag"):
+            raise ValueError("LLM_ANSWER_PROMPT_MODE phải là baseline, tag hoặc compact_tag")
         if os.environ.get("LLM_ROUTER_MODE"):
             self.router_mode = os.environ["LLM_ROUTER_MODE"].lower()
         if self.router_mode not in ("rules", "shadow", "hybrid"):

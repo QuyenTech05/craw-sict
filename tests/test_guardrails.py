@@ -392,8 +392,9 @@ def test_stream_answer_no_retry_on_4xx_or_after_content(monkeypatch):
     assert list(vlm.stream_answer("q", "ctx")) == ["Phần đầu"] and len(calls) == 1   # UI đã hiện chữ: không gửi lại
 
 
-def test_answer_prompt_covers_documents_and_images_without_ui_claims():
+def test_answer_prompt_covers_documents_and_images_without_ui_claims(monkeypatch):
     from sict_crawler.service.retrieval import vlm
+    monkeypatch.setattr(get_settings().llm, "answer_prompt_mode", "baseline")
     p = vlm.answer_prompt("Quy định làm đồ án tốt nghiệp", "[1] (file) Quy định …")
     assert "Ảnh & Video" not in p                       # câu về giao diện: không nguồn nào chứng minh được
     assert "không được trả lời là không tìm thấy" in p and "Ảnh/video được gom theo bài" in p and "[graph]" in p
