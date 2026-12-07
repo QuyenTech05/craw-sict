@@ -228,7 +228,5 @@ def _lexical_fallback(question: str, limit: int, filters: dict | None = None, ro
         caps = _router.gate(route, texts[:rc.optional_top_docs],
                             [{**c, "modality": "caption_kw", "raw_score": None} for c in caps],
                             limit, rc.clip_min, rc.caption_min, rc.optional_max)
-    from sict_crawler.service.retrieval import parent_context
-    per_source = parent_context.source_budget(len(texts) + len(caps), getattr(route, "list_question", False))
-    return sources.text_sources(parent_context.expand(texts, qf, max_chars=per_source)), sources.media_sources(
+    return sources.text_sources(texts), sources.media_sources(
         [dict(c, kind=c.get("media_kind", "image")) for c in caps])
