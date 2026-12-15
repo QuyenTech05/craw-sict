@@ -22,9 +22,11 @@ Tesseract.js tạo worker `vie+eng` theo request, dùng `TESSDATA_URL` nếu đ�
 
 ## Tích hợp retrieval
 
-VM API gọi `add_query_ocr` trong `sict_crawler/api/mvp_ocr.py` sau khi retrieval ảnh đã xong, trước khi sinh câu trả lời. Khi `MVP_OCR_POLICY=weak`, OCR chỉ kích hoạt khi `sufficient=false` hoặc câu hỏi muốn đọc chữ. Khi `always`, mọi query kèm ảnh đủ điều kiện đều thử OCR. VM dùng timeout HTTP **18 giây** và chỉ gửi ảnh tối đa 3 MiB.
+API gọi `add_query_ocr` sau truy xuất ở `/query` và hai luồng `/chat`. `MVP_OCR_POLICY` mặc định `off`. Chọn `weak` để xử lý ảnh tải lên khi truy xuất còn yếu hoặc câu hỏi cần đọc chữ, và để đọc ảnh nguồn khi câu hỏi yêu cầu. `always` cũng thử OCR trên các truy vấn còn lại có ảnh tải lên. Với ảnh nguồn, API chọn một ảnh SICT đã qua bộ lọc, đọc bản lưu theo `media_key`, rồi giữ số trích dẫn của ảnh khi bổ sung chữ OCR.
 
-Khi OCR trả text, API tìm lại SICT bằng câu hỏi kết hợp OCR (text-only) trong budget embedding. Nếu retrieval mới đủ evidence, context và citations lấy từ kết quả tìm lại. Khi không có evidence đủ, chỉ trả OCR với nhãn chưa xác minh và loại citations/context không liên quan. Trường hợp Function lỗi hoặc trả rỗng, response tiếp tục theo dữ liệu retrieval ban đầu.
+API thử ảnh gốc trước. Nếu OCR rỗng hoặc confidence dưới 60/100, API tăng tương phản, phóng ảnh nhỏ và làm nét nhẹ bằng Pillow rồi thử lại một lần. Bản xử lý có tối đa 4 megapixel và 3 MiB. Hai lượt OCR dùng chung ngân sách 18 giây.
+
+Với ảnh tải lên và bằng chứng còn yếu, API tìm lại tối đa một lần bằng chữ OCR đáng tin. Nếu OCR vẫn thiếu, API có thể tìm bằng vector của ảnh đã xử lý. Ảnh tương tự được báo là nguồn liên quan khi chưa có bằng chứng xác nhận hai ảnh cùng nội dung. Kết quả vẫn giữ trường `ocr`; `source_no` trỏ tới ảnh SICT được đọc và `note` giải thích ảnh khó đọc hoặc dịch vụ gặp lỗi. `/chat` phát ghi chú đó một lần. Tính năng đưa chữ OCR vào ngữ cảnh của mô hình trả lời, với VLM mặc định tắt.
 
 ## Kiểm chứng
 

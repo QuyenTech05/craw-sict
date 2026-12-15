@@ -10,6 +10,7 @@ import base64
 import gzip
 import hashlib
 import os
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -118,7 +119,10 @@ class Storage:
         self.s3.upload_file(str(path), self.cfg.bucket, key)
         return True
 
-    def get_media(self, key: str) -> bytes:
+    def get_media(self, key: str, *, max_bytes: int | None = None) -> bytes:
+        """Đọc thêm tối đa một byte khi có giới hạn để caller nhận biết ảnh quá lớn."""
         if self.local:
-            return (LOCAL_ROOT / key).read_bytes()
-        return self.s3.get_object(Bucket=self.cfg.bucket, Key=key)["Body"].read()
+            with (LOCAL_ROOT / key).open("rb") as media:
+                return media.read(-1 if max_bytes is None else max_bytes + 1)
+        with closing(self.s3.get_object(Bucket=self.cfg.bucket, Key=key)["Body"]) as media:
+            return media.read(None if max_bytes is None else max_bytes + 1)
