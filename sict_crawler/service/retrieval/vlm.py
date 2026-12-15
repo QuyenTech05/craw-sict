@@ -356,6 +356,8 @@ ANSWER_RULES = (
     "không mô tả lặp lại từng ảnh; không nói về giao "
     "diện hay chỗ hiển thị ảnh. Chữ OCR có thể đọc sai chữ và số: không chép đường link, email, số điện thoại, "
     "ngày tháng chỉ có trong chữ OCR (ngày ở dòng \"Bài:\" và trong nguồn văn bản thì dùng được). "
+    "Nếu chỉ có chữ OCR hoặc chú thích, dùng số liệu có trong nguồn để so sánh các cột của biểu đồ. "
+    "Nói rõ chi tiết trực quan chưa xác định được nếu nguồn thiếu dữ liệu. "
     "Dòng [graph] ở cuối ngữ cảnh chỉ là thông tin phụ về các thực thể liên quan, không phải nguồn để trích [n]. "
     "Câu hỏi yêu cầu liệt kê thì kể đủ mọi mục có trong ngữ cảnh (mỗi mục kèm [n]); ngữ cảnh có thể chưa đủ "
     "danh sách thì nói rõ."

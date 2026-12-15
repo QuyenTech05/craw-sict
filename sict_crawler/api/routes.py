@@ -184,7 +184,9 @@ async def chat(q: QueryIn):
                    "câu trả lời có thể chưa đầy đủ.)\n\n" + context)
 
     async def gen():
-        if q.image and not q.question.strip() and res.get('image_status') == 'embedding_failed' and not (res.get('ocr') or {}).get('text'):
+        ocr = res.get('ocr') or {}
+        if (q.image and not q.question.strip() and res.get('image_status') == 'embedding_failed'
+                and not (ocr.get('text') or ocr.get('note'))):
             yield f"data: {json.dumps({'status': {'image_status': 'embedding_failed'}})}\n\n"
             yield f"data: {json.dumps({'delta': 'Không xử lý được ảnh đính kèm (dịch vụ embedding lỗi). Vui lòng thử lại.'})}\n\n"
             yield 'data: [DONE]\n\n'
@@ -201,6 +203,14 @@ async def chat(q: QueryIn):
         import threading
         loop = asyncio.get_event_loop()
         streamed: list[str] = []
+        if note := ocr.get('note'):
+            if not (tsrcs or msrcs or ocr.get('text')):
+                yield f"data: {json.dumps({'delta': note})}\n\n"
+                yield f"data: {json.dumps({'citations': []})}\n\n"
+                yield 'data: [DONE]\n\n'
+                return
+            streamed.append(note + "\n\n")
+            yield f"data: {json.dumps({'delta': streamed[0]})}\n\n"
         q_out: queue.Queue = queue.Queue()
         SENTINEL = object()
         generation = {}
@@ -252,6 +262,12 @@ async def _hybrid_chat_stream(q: QueryIn):
 
     events: queue.Queue = queue.Queue()
     sentinel = object()
+    loop = asyncio.get_running_loop()
+
+    def postprocess(result):
+        # Đọc ảnh nguồn trên loop của API để dùng chung pool Postgres.
+        return asyncio.run_coroutine_threadsafe(add_query_ocr(q, result), loop).result()
+
     def worker():
         got_status = got_sources = got_done = False
         try:
@@ -259,9 +275,6 @@ async def _hybrid_chat_stream(q: QueryIn):
             from sict_crawler.service.retrieval import graph
             from sict_crawler.service.embedding.embedder import EmbedError, query_embedding_budget
             with query_embedding_budget():
-                # Hook chạy trong worker sau retrieval, trước status và sinh câu trả lời.
-                # Khi không có ảnh, giữ tuyến streaming hybrid hiện tại.
-                postprocess = (lambda result: asyncio.run(add_query_ocr(q, result))) if q.image else None
                 for event in graph.stream_chat(q.question, q.top_k, q.image, q.filters, postprocess):
                     got_status = got_status or 'status' in event
                     got_sources = got_sources or 'text' in event
@@ -284,7 +297,6 @@ async def _hybrid_chat_stream(q: QueryIn):
         finally:
             events.put(sentinel)
     threading.Thread(target=worker, daemon=True).start()
-    loop = asyncio.get_running_loop()
     while True:
         event = await loop.run_in_executor(None, events.get)
         if event is sentinel:

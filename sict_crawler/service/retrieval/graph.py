@@ -165,7 +165,9 @@ def _answer_events(question: str, image: str | None, result: dict):
     yield {'status': {key: result.get(key) for key in status_fields}}
     yield {'text': [source.model_dump(exclude={'content'}) for source in text],
            'media': [source.model_dump(exclude={'content'}) for source in media]}
-    if image and not question.strip() and result.get('image_status') == 'embedding_failed' and not (result.get('ocr') or {}).get('text'):
+    ocr = result.get('ocr') or {}
+    if (image and not question.strip() and result.get('image_status') == 'embedding_failed'
+            and not (ocr.get('text') or ocr.get('note'))):
         yield {'delta': 'Không xử lý được ảnh đính kèm (dịch vụ embedding lỗi). Vui lòng thử lại.'}
         yield {'citations': []}
         yield {'done': True}
@@ -181,14 +183,24 @@ def _answer_events(question: str, image: str | None, result: dict):
     # T2 prompt cache: hit → stream lại từ cache, không gọi LLM (spec docs/prompt_caching_multi_tier.md).
     from sict_crawler.service.retrieval.prompt_cache import stream_answer_cached
     pieces = []
+    if note := ocr.get('note'):
+        if not (text or media or ocr.get('text')):
+            yield {'delta': note}
+            yield {'citations': []}
+            yield {'done': True}
+            return
+        pieces.append(note + '\n\n')
+        yield {'delta': pieces[0]}
     generation = {}
+    got_answer = False
     try:
         for chunk in stream_answer_cached(prompt, context, image, state=generation):
+            got_answer = True
             pieces.append(chunk)
             yield {'delta': chunk}
     except Exception:
         log.exception('LLM trả lời bị lỗi')
-    if not pieces:
+    if not got_answer:
         fallback = f'(LLM chưa trả lời được — đây là context truy xuất được)\n\n{context[:1500]}'
         for offset in range(0, len(fallback), 80):
             part = fallback[offset:offset + 80]
