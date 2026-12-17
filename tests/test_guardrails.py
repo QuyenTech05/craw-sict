@@ -179,7 +179,7 @@ def test_evidence_without_sources_or_image_only():
     assert agent.evidence("", doc_hit, [], "")["sufficient"]            # i2i-doc → đủ
 
 
-# --- câu gốc luôn được tìm, câu LLM viết lại chỉ bổ sung ------------------------------------------------------------
+# --- một câu truy vấn ------------------------------------------------------------
 
 @pytest.fixture
 def fake_search(monkeypatch):
@@ -196,54 +196,48 @@ def fake_search(monkeypatch):
         return [{"url": f"https://x/{doc}", "title": "t", "content": "c", "score": 0.8, "document_id": doc,
                  "chunk_id": f"d{doc}", "kind": "text"}]
 
-    def sparse(text, terms, limit=8, query_filter=None, collection=None):
+    def sparse(text, limit=8, query_filter=None, collection=None):
         calls["sparse"].append(text)
         return []
     monkeypatch.setattr(vector_store, "search_text", dense)
-    monkeypatch.setattr(vector_store, "keyword_search", sparse)
+    monkeypatch.setattr(vector_store, "search_sparse", sparse)
     monkeypatch.setattr(vector_store, "point_vectors", lambda need: {})
     return calls
 
 
-def test_retrieve_searches_original_and_rewritten(monkeypatch, fake_search):
-    q, rw = "nganh dao tao?", "Các ngành đào tạo đại học của Trường Công nghệ thông tin và Truyền thông"
-    monkeypatch.setattr(query_rewriter, "rewrite", lambda x: {"rewritten": rw, "terms": rw.split(), "route_llm": None})
+def test_retrieve_searches_original_once_even_with_legacy_rewrite_enabled(monkeypatch, fake_search):
+    q = "Học phí ngành CNTT năm 2025"
+    monkeypatch.setattr(get_settings().llm, "rewrite_query", True)
+    monkeypatch.setattr(query_rewriter, "rewrite", lambda *a, **k: pytest.fail("rewrite thừa"))
     t, _, _ = retriever.retrieve(q, 5)
-    assert sorted(fake_search["sparse"]) == sorted([q, rw])        # BM25 cho cả câu gốc lẫn câu viết lại (song song)
-    assert {int(v[0]) for v in fake_search["dense"]} == {len(q), len(rw)}
-    assert {s.url for s in t} == {f"https://x/{len(q)}", f"https://x/{len(rw)}"}
-
-
-def test_retrieve_single_pass_when_rewrite_equals_question(monkeypatch, fake_search):
-    q = "Học phí năm 2025"
-    monkeypatch.setattr(query_rewriter, "rewrite", lambda x: {"rewritten": "hoc phi nam 2025", "terms": [],
-                                                              "route_llm": None})
-    retriever.retrieve(q, 5)
-    assert fake_search["sparse"] == [q] and len(fake_search["dense"]) == 1   # giống nhau sau khi bỏ dấu → 1 lượt
+    assert fake_search == {"dense": [[float(len(q)), 1.0]], "sparse": [q]}
+    assert [source.url for source in t] == [f"https://x/{len(q)}"]
 
 
 def test_retrieve_puts_latest_docs_first_for_section_plus_recency(monkeypatch, fake_search):
     monkeypatch.setattr(query_rewriter, "rewrite", lambda x: {"rewritten": x, "terms": [], "route_llm": None})
     seen = {}
 
-    def latest(sections, limit=10, since_year=None):
-        seen.update(sections=sections, limit=limit)
+    def latest(sections, limit=10, query_filter=None):
+        seen.update(sections=sections, limit=limit, query_filter=query_filter)
         return [{"url": f"https://x/new{i}", "title": f"Mới {i}", "content": "c", "score": 0.0, "document_id": 900 + i,
                  "chunk_id": f"n{i}", "kind": "text", "published_at": f"2026-10-0{9 - i}"} for i in range(3)]
     monkeypatch.setattr(vector_store, "latest_text", latest)
-    t, _, _ = retriever.retrieve("Thông báo mới nhất của trường là gì?", 5)
+    t, _, _ = retriever.retrieve("Thông báo mới nhất của trường là gì?", 5, filters={"year_to": 2025})
     assert [s.url for s in t[:3]] == ["https://x/new0", "https://x/new1", "https://x/new2"]
     assert seen["sections"] == ["thong-bao"] and t[0].via == "latest"
+    assert seen["query_filter"].must[0].range.lte == 2025
+    assert fake_search == {"dense": [], "sparse": []}
     seen.clear()
     retriever.retrieve("Học phí năm 2025", 5)
     assert not seen                                                # câu có nội dung riêng: không đụng tới theo ngày
 
 
-def test_retrieve_widens_list_questions(monkeypatch, fake_search):
+def test_list_intent_respects_top_k(monkeypatch, fake_search):
     monkeypatch.setattr(query_rewriter, "rewrite", lambda x: {"rewritten": x, "terms": [], "route_llm": None})
     monkeypatch.setattr(get_settings().retrieval, "list_top_k", 10)
-    _, _, route = retriever.retrieve("Trường có những ngành đào tạo nào?", 5)
-    assert route.list_question
+    text, _, route = retriever.retrieve("Trường có những ngành đào tạo nào?", 1)
+    assert route.list_question and len(text) == 1
     _, _, route2 = retriever.retrieve("Học phí năm 2025", 5)
     assert not route2.list_question
 
@@ -423,7 +417,7 @@ def test_list_neighbors_add_adjacent_chunks_of_top_docs(monkeypatch):
     doc = {1: [{"document_id": 1, "idx": i, "content": f"a{i}", "url": "u1", "kind": "text"} for i in range(4)],
            2: [{"document_id": 2, "idx": i, "content": f"b{i}", "url": "u2", "kind": "text"} for i in range(3)],
            3: [{"document_id": 3, "idx": i, "content": f"c{i}", "url": "u3", "kind": "text"} for i in range(3)]}
-    monkeypatch.setattr(R, "_doc_chunks", lambda d: doc[d])
+    monkeypatch.setattr(R, "_doc_chunks", lambda d, qf=None: doc[d])
     hits = [dict(doc[1][1]), dict(doc[2][0]), dict(doc[3][1])]
     extra = R.list_neighbors(hits, n_docs=2, window=1)
     assert [(h["document_id"], h["idx"]) for h in extra] == [(1, 0), (1, 2), (2, 1)]

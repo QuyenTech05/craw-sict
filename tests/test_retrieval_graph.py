@@ -249,22 +249,35 @@ def test_hybrid_chat_graph_streams_status_sources_deltas_and_citations(monkeypat
     assert 'citations' in events[-2] and events[-1] == {'done': True}
 
 
-def test_hybrid_chat_endpoint_forwards_graph_stream(monkeypatch):
+def test_chat_and_query_share_retrieval_when_legacy_hybrid_setting_is_present(monkeypatch):
     import json
     from fastapi.testclient import TestClient
     from sict_crawler.api.routes import app
     from sict_crawler.core.config import get_settings
-    from sict_crawler.service.retrieval import agent, graph
-    monkeypatch.setattr(get_settings().llm, 'router_mode', 'hybrid')
-    monkeypatch.setattr(agent, 'run', lambda *a: (_ for _ in ()).throw(AssertionError('linear path')))
-    monkeypatch.setattr(graph, 'stream_chat', lambda *a: iter([
-        {'status': {'attempts': 1}}, {'text': [], 'media': []}, {'delta': 'Xin chào'},
-        {'citations': []}, {'done': True}]))
-    with TestClient(app) as client:
-        response = client.post('/chat', json={'question': 'Hỏi?'})
-    assert response.status_code == 200 and 'data: [DONE]' in response.text
-    events = [json.loads(x[6:]) for x in response.text.splitlines() if x.startswith('data: ') and x != 'data: [DONE]']
-    assert events[2]['delta'] == 'Xin chào' and events[3]['citations'] == []
+    from sict_crawler.service.retrieval import agent, graph, vlm
+    monkeypatch.setattr(get_settings().llm, "router_mode", "hybrid")
+    monkeypatch.setattr(graph, "stream_chat", lambda *a: pytest.fail("đã gọi graph cũ"))
+    calls = []
+
+    def retrieve(*args):
+        calls.append(args)
+        return {"text": [], "media": [], "context": "", "attempts": 1, "sufficient": False}
+
+    def answer(*args, state):
+        state.update(finish="done")
+        yield "Xin chào"
+
+    monkeypatch.setattr(agent, "run", retrieve)
+    monkeypatch.setattr(vlm, "stream_answer", answer)
+    client = TestClient(app)
+    query = client.post("/query", json={"question": "Hỏi?"})
+    chat = client.post("/chat", json={"question": "Hỏi?"})
+    assert query.status_code == chat.status_code == 200
+    assert len(calls) == 2 and calls[0] == calls[1]
+    events = [json.loads(x[6:]) for x in chat.text.splitlines() if x.startswith("data: {")]
+    assert events[0]["status"]["attempts"] == query.json()["attempts"] == 1
+    assert events[1] == {"text": query.json()["text"], "media": query.json()["media"]}
+    assert events[2]["delta"] == "Xin chào" and events[3]["citations"] == []
 
 
 def test_hybrid_chat_falls_back_when_graph_raises(monkeypatch):
@@ -278,20 +291,6 @@ def test_hybrid_chat_falls_back_when_graph_raises(monkeypatch):
     monkeypatch.setattr(vlm, 'stream_answer', lambda *a, **kw: iter(['Xin chào']))
     events = list(graph.stream_chat('Hỏi?', 5, None, None))
     assert events[-1] == {'done': True} and any(e.get('delta') == 'Xin chào' for e in events)
-
-
-def test_hybrid_chat_worker_failure_finishes_sse(monkeypatch):
-    from fastapi.testclient import TestClient
-    from sict_crawler.api.routes import app
-    from sict_crawler.core.config import get_settings
-    from sict_crawler.service.retrieval import graph
-    monkeypatch.setattr(get_settings().llm, 'router_mode', 'hybrid')
-    def fail(*a):
-        raise RuntimeError('unexpected failure')
-    monkeypatch.setattr(graph, 'stream_chat', fail)
-    with TestClient(app) as client:
-        response = client.post('/chat', json={'question': 'Hỏi?'})
-    assert response.status_code == 200 and 'data: [DONE]' in response.text
 
 
 def test_graph_cache_tracks_context_budget_and_evidence_threshold(monkeypatch):

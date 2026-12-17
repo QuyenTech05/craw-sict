@@ -47,16 +47,13 @@ def test_rewrite_adds_restored_query_when_enabled(monkeypatch):
 
 def test_retrieve_embeds_restored_question_for_dense(monkeypatch):
     """Câu không dấu đã khôi phục: vector dense là của câu có dấu, không thêm danh sách phụ trùng BM25 của câu gốc."""
-    from sict_crawler.service.retrieval import query_rewriter as QR, retriever as R
-    embedded, calls = [], {}
-    monkeypatch.setattr(QR, "rewrite", lambda q: {"rewritten": "cố vấn học tập", "terms": ["co", "van"],
-                                                  "route_llm": None, "restored": "cố vấn học tập"})
+    from sict_crawler.service.retrieval import retriever as R
+    embedded, terms = [], []
+    monkeypatch.setattr(A, "maybe_restore", lambda q: "cố vấn học tập")
     monkeypatch.setattr(R.embedder, "embed_query", lambda t: embedded.append(t) or [1.0])
-    def hybrid(tvec, terms, **k):
-        calls.update(k)
-        return []
-    monkeypatch.setattr(QR, "hybrid_search_text", hybrid)
+    monkeypatch.setattr(R.vector_store, "search_text", lambda *a, **k: [])
+    monkeypatch.setattr(R.vector_store, "search_sparse", lambda t, **k: terms.append(t) or [])
     monkeypatch.setattr(R.cache, "get", lambda k: None)
     monkeypatch.setattr(R.cache, "put", lambda *a, **k: None)
     R.retrieve("co van hoc tap", top_k=3)
-    assert embedded[0] == "cố vấn học tập" and calls["text"] == "co van hoc tap" and not calls["alt_queries"]
+    assert embedded == ["cố vấn học tập"] and terms == ["co van hoc tap"]

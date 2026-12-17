@@ -1,23 +1,13 @@
-"""RAG loop: retrieve → ngữ cảnh → cờ "đủ bằng chứng" (D27: không phụ thuộc LLM).
-
-  1 lượt truy xuất (retriever.retrieve: câu gốc + câu LLM viết lại, đa dạng bài, câu liệt kê lấy rộng);
-  không ra hit nào → fallback từ vựng (BM25, không cần vector);
-  `sufficient` = luật xác định (`evidence`): có nguồn, cosine câu hỏi↔đoạn tốt nhất ≥ retrieval.min_cosine, tỷ lệ từ
-  nội dung của câu hỏi có trong ngữ cảnh ≥ retrieval.min_term_cover, và mọi cụm tên riêng của câu hỏi
-  (query_rewriter.name_phrases) có mặt nguyên cụm trong ngữ cảnh. Caller thêm ghi chú "tài liệu hạn chế" khi false.
-  `sufficient` False → media chỉ còn ảnh/video gắn với bài chữ đứng đầu (router.supported_media).
-
-Trước D27 một LLM chấm ngữ cảnh rồi thử lại tối đa 3 lượt: nó không thấy phần không tìm được (chấm "đủ" khi danh sách
-thiếu), chấm "đủ" cả câu ngoài phạm vi, đổi theo model và tốn 1–3 lượt gọi LLM / câu (eval/list_v1, 2026-10-25).
-Callers: api/routes.py (/chat SSE + /query).
-"""
+"""Dựng bằng chứng dạng chữ từ một kết quả truy xuất và đánh giá mức đủ bằng chứng."""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
+from urllib.parse import urlsplit
 
 from sict_crawler.core import sparse
 from sict_crawler.core.config import get_settings
@@ -104,22 +94,34 @@ def _unpack(res) -> tuple[list, list, object]:
     return res[0], res[1], (res[2] if len(res) > 2 else None)
 
 
+PARTIAL_CONTEXT_NOTE = "(Lưu ý: tài liệu tìm được chỉ liên quan một phần, câu trả lời có thể chưa đầy đủ.)\n\n"
+_VALUE_REQUEST = re.compile(r"\b(?:bao nhieu|gia tri|so lieu|may|phan tram|ti le|ty le)\b")
+_VALUES = re.compile(r"(?<![\w/])\d+(?:[.,]\d+)?(?:\s*%)?(?![\w/])")
+
+
 def run(question: str, top_k: int = 5,
-        query_image_b64: str | None = None, filters: dict | None = None) -> dict:
-    """Đường luật là mặc định; hybrid chỉ chạy khi được bật sau gate."""
-    cfg = get_settings().llm
-    if cfg.router_mode == "hybrid":
-        from sict_crawler.service.retrieval import graph
-        return graph.run(question, top_k, query_image_b64, filters)
-    return _run_linear(question, top_k, query_image_b64, filters)
+        query_image_b64: str | None = None, filters: dict | None = None, *,
+        ocr: dict | None = None, original_question: str | None = None) -> dict:
+    """Hai endpoint dùng cùng lượt truy xuất, cùng context và cùng quy tắc bằng chứng."""
+    ocr_text = (ocr or {}).get("text", "")
+    state = _retrieve_step(question, top_k, query_image_b64, filters, ocr_text=ocr_text,
+                           original_question=original_question)
+    result = _validate_step(question, state, ocr_text)
+    ocr_verified = result.pop("_ocr_verified", False)
+    if ocr is not None:
+        if ocr_verified:
+            ocr = {**ocr, "status": "ok", "source_verified": True}
+        result["ocr"] = ocr
+    return result
 
 
-def _retrieve_step(question, top_k, query_image_b64, filters, route_override=None):
-    from sict_crawler.service.retrieval import router as _router
-    args = (question, top_k, query_image_b64, filters)
-    result = (retriever.retrieve(*args, route_override=route_override) if route_override is not None
-              else retriever.retrieve(*args))
-    tsrcs, msrcs, route = _unpack(result)
+def _retrieve_step(question, top_k, query_image_b64, filters, route_override=None, *, ocr_text="", original_question=None):
+    kwargs = {"ocr_text": ocr_text} if ocr_text else {}
+    if original_question is not None:
+        kwargs["original_question"] = original_question
+    if route_override is not None:
+        kwargs["route_override"] = route_override
+    tsrcs, msrcs, route = _unpack(retriever.retrieve(question, top_k, query_image_b64, filters, **kwargs))
     cfg = get_settings().llm
     if (question.strip() and cfg.router_mode != "hybrid" and not cfg.rewrite_query
             and (cfg.router_shadow or cfg.router_mode == "shadow")):
@@ -127,40 +129,77 @@ def _retrieve_step(question, top_k, query_image_b64, filters, route_override=Non
             _submit_shadow(question, bool(query_image_b64), route)
         except Exception:
             _shadow_log.exception("không thể khởi tạo shadow router")
-    log = [f"attempt1: top_k={top_k}" + (" (câu liệt kê)" if getattr(route, "list_question", False) else "")]
-    attempts = 1
-    if not (tsrcs or msrcs) and question.strip():
-        route = route or _router.classify_rules(question)
-        tsrcs, msrcs = _lexical_fallback(question, top_k * 2, filters, route)
-        attempts = 2
-        log.append("attempt2: lexical fallback (không có hit)")
-    return {"tsrcs": tsrcs, "msrcs": msrcs, "route": route, "attempts": attempts, "log": log}
+    return {"tsrcs": tsrcs, "msrcs": msrcs, "route": route, "attempts": 1,
+            "log": [f"attempt1: top_k={top_k}"]}
 
 
-def _validate_step(question, state):
+def _has_value_evidence(tsrcs, msrcs, char_limit):
+    matched = {source.parent_url for source in msrcs if source.via == "i2i" and source.parent_url}
+    descriptions = [sources.media_text(source)[:char_limit] for source in msrcs
+                    if source.content and (not matched or source.parent_url in matched)]
+    for source in tsrcs:
+        if matched and (source.parent_url or source.url) not in matched and source.via != "i2i-doc":
+            continue
+        body = re.sub(r"^\s*\[[^]\n]+\]\s*", "", (source.content or source.excerpt)[:char_limit])
+        if fold(body).strip() != fold(source.title).strip():
+            descriptions.append(body)
+    return any(not re.fullmatch(r"20\d{2}", match.group())
+               for text in descriptions for match in _VALUES.finditer(text))
+
+
+def _ocr_evidence(ocr_text, tsrcs, char_limit):
+    local = []
+    for source in tsrcs:
+        try:
+            url = urlsplit(source.parent_url or source.url)
+        except ValueError:
+            continue
+        if url.scheme in {"http", "https"} and url.hostname == "sict.haui.edu.vn":
+            local.append(source)
+    excerpts = [(source.content or source.excerpt)[:char_limit] for source in local]
+    return bool(local and evidence(ocr_text, local, [], "\n".join(excerpts))["sufficient"])
+
+
+def _validate_step(question, state, ocr_text=""):
     tsrcs, msrcs, route = state["tsrcs"], state["msrcs"], state["route"]
     log = list(state["log"])
-    budget = get_settings().llm.list_context_chars if getattr(route, "list_question", False) else None
-    if getattr(route, "oos", False):
+    llm = get_settings().llm
+    budget = llm.list_context_chars if getattr(route, "list_question", False) else llm.context_chars
+    budget = max(0, budget - len(PARTIAL_CONTEXT_NOTE.encode()))
+    outside = getattr(route, "oos", False)
+    if outside:
         tsrcs, msrcs = [], []
-        route.outputs = []
-    ctx = sources.build_context(tsrcs, msrcs, context_chars=budget,
-                                media_first=bool(route and route.media == "required"))
+
+    supplemental = ""
+    if ocr_text and not outside:
+        available = min(llm.source_chars, budget // 4 if tsrcs or msrcs else budget)
+        supplemental = ("\n\n[Chữ OCR từ ảnh người dùng, chưa được xác minh trên SICT]\n"
+                        + ocr_text).encode()[:available].decode(errors="ignore")
+    tsrcs, msrcs, ctx, char_limit = sources.fit_context(
+        tsrcs, msrcs, context_chars=budget - len(supplemental.encode()),
+        media_first=getattr(route, "media", None) == "required")
+
     ev = evidence(question, tsrcs, msrcs, ctx)
-    if getattr(route, "oos", False):
+    ocr_ev = bool(ocr_text and _ocr_evidence(ocr_text, tsrcs, char_limit))
+    if not question.strip() and ocr_ev:
+        ev = {**ev, "sufficient": True, "reason": "chữ OCR khớp nguồn"}
+    if outside:
         ev = {**ev, "sufficient": False, "reason": "ngoài phạm vi"}
+    elif (route and ("image" in route.inputs or msrcs) and _VALUE_REQUEST.search(fold(question))
+          and not _has_value_evidence(tsrcs, msrcs, char_limit)):
+        ev = {**ev, "sufficient": False, "reason": "chưa có số liệu trong nguồn chữ"}
+    note = None
+    if route is not None:
+        if route.media == "required" and not msrcs:
+            ev = {**ev, "sufficient": False, "reason": "không tìm thấy ảnh/video phù hợp"}
+            note = "Không tìm thấy ảnh/video phù hợp với câu hỏi."
+        route.outputs = [name for name, value in (("text", tsrcs), ("image", msrcs)) if value]
     log.append(f"evidence: {ev}")
-    before = len(msrcs)
-    tsrcs, msrcs, note, route = validate(question, tsrcs, msrcs, ctx, ev, route)
-    if len(msrcs) < before:
-        log.append(f"media: bỏ {before - len(msrcs)} ảnh/video không gắn bài chữ (thiếu bằng chứng)")
-        ctx = sources.build_context(tsrcs, msrcs, context_chars=budget,
-                                    media_first=bool(route and route.media == "required"))
-    if (get_settings().retrieval.planner_mode == "candidate" and route is not None
-            and route.media == "required" and not msrcs):
-        ev = {**ev, "sufficient": False, "reason": "không tìm thấy media phù hợp"}
-        log.append(f"evidence: {ev}")
-    return _result(tsrcs, msrcs, ctx, state["attempts"], ev["sufficient"], log, route, note)
+    result = _result(tsrcs, msrcs, (ctx + supplemental).strip(), state["attempts"],
+                     ev["sufficient"], log, route, note)
+    if ocr_ev and not outside:
+        result["_ocr_verified"] = True
+    return result
 
 
 def _run_linear(question, top_k, query_image_b64, filters, route_override=None):
@@ -202,31 +241,3 @@ def _result(tsrcs, msrcs, ctx, attempts, sufficient, log, route, note: str | Non
             "list_question": bool(getattr(route, "list_question", False)),
             "graph_facts": list(getattr(route, "facts", []) or []),
             "oos": bool(getattr(route, "oos", False))}
-
-
-def _lexical_fallback(question: str, limit: int, filters: dict | None = None, route=None):
-    """Không dense: nhánh keyword (BM25 sparse ở v2, MatchText ở v1) cho chữ + caption media.
-    Luôn trả lists (có thể rỗng)."""
-    from sict_crawler.service.retrieval import filters as F
-    from sict_crawler.service.retrieval import query_rewriter
-    terms = query_rewriter._terms(question)[:5]
-    qf = F.to_qdrant(F.from_request(filters))
-    try:
-        from sict_crawler.repository import vector_store
-        hits = vector_store.keyword_search(question, terms, limit=limit * 2, query_filter=qf)
-    except Exception:
-        hits = []
-    # tách text thuần vs media_caption (giữ quy ước per-space của api)
-    uniq = query_rewriter.dedupe_hits(hits)
-    texts = [h for h in uniq if h.get("kind") != "media_caption"][:limit]
-    caps = [h for h in uniq if h.get("kind") == "media_caption"][:limit]
-    # router: none → không media; optional → chỉ caption thuộc bài chữ đứng đầu, tối đa 3
-    if route is not None:
-        from sict_crawler.core.config import get_settings
-        from sict_crawler.service.retrieval import router as _router
-        rc = get_settings().router
-        caps = _router.gate(route, texts[:rc.optional_top_docs],
-                            [{**c, "modality": "caption_kw", "raw_score": None} for c in caps],
-                            limit, rc.clip_min, rc.caption_min, rc.optional_max)
-    return sources.text_sources(texts), sources.media_sources(
-        [dict(c, kind=c.get("media_kind", "image")) for c in caps])

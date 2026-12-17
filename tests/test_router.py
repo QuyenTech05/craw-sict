@@ -235,40 +235,33 @@ def test_supported_media_when_evidence_is_weak():
     assert [m.kind for m in R.supported_media(media, text, 2, wants_video=True)] == ["video", "image"]  # video + i2i
 
 
-def test_retrieve_none_route_skips_media_leg(monkeypatch=None):
+def test_retrieve_none_route_skips_media_leg(monkeypatch):
+    from sict_crawler.core.config import get_settings
     from sict_crawler.repository import cache, vector_store
     from sict_crawler.service.embedding import embedder
-    from sict_crawler.service.retrieval import query_rewriter, retriever
-    saved = (query_rewriter.rewrite, query_rewriter.hybrid_search_text, query_rewriter.rerank_text,
-             embedder.embed_query, embedder.embed_text_clip, vector_store.search_images,
-             cache.get, cache.put, vector_store.keyword_search, vector_store.has_sparse)
-    calls = {"image_search": 0}
-    try:
-        query_rewriter.rewrite = lambda q: {"rewritten": q, "terms": ["hoc", "phi"], "route_llm": None}
-        hits = [{"url": "https://x/vn/a", "title": "A", "content": "học phí", "score": 0.9,
-                 "document_id": 1},
-                {"url": "img", "kind": "media_caption", "media_kind": "image", "media_id": 7,
-                 "caption": "ảnh", "score": 0.95, "document_id": 1}]
-        query_rewriter.hybrid_search_text = lambda *a, **k: [dict(h) for h in hits]
-        query_rewriter.rerank_text = lambda h, q, top_n=5, **k: [
-            dict(x, raw_score=x["score"]) for x in h]
-        embedder.embed_query = lambda q: [0.0]
-        embedder.embed_text_clip = lambda t: [[0.0]]
-        vector_store.search_images = lambda *a, **k: calls.__setitem__("image_search", calls["image_search"] + 1) or []
-        vector_store.keyword_search = lambda *a, **k: []   # không chạm Qdrant thật
-        vector_store.has_sparse = lambda *a, **k: True
-        cache.get = lambda k: None
-        cache.put = lambda *a, **k: None
-        t, m, route = retriever.retrieve("Học phí ngành CNTT bao nhiêu?", 5)
-        assert route.media == "none" and m == [] and calls["image_search"] == 0
-        assert all(s.kind == "text" for s in t)  # caption ảnh không lọt vào nguồn chữ
-        t, m, route = retriever.retrieve("Cho xem ảnh học phí", 5)
-        assert route.media == "required" and calls["image_search"] >= 1
-        assert [s.media_id for s in m] == [7]   # caption cosine 0.95 ≥ ngưỡng, cùng bài đứng đầu
-    finally:
-        (query_rewriter.rewrite, query_rewriter.hybrid_search_text, query_rewriter.rerank_text,
-         embedder.embed_query, embedder.embed_text_clip, vector_store.search_images,
-         cache.get, cache.put, vector_store.keyword_search, vector_store.has_sparse) = saved
+    from sict_crawler.service.retrieval import retriever
+
+    calls = []
+    text = {"url": "https://x/vn/a", "title": "Học phí", "content": "học phí", "score": .9, "document_id": 1}
+    caption = {"url": "img", "kind": "media_caption", "media_kind": "image", "media_id": 7,
+               "caption": "ảnh học phí", "score": .95, "document_id": 1}
+
+    def dense(*args, collection, **kwargs):
+        calls.append(collection)
+        return [caption] if collection == get_settings().qdrant.collection_ocr else [text]
+
+    monkeypatch.setattr(embedder, "embed_query", lambda q: [0.0])
+    monkeypatch.setattr(vector_store, "search_text", dense)
+    monkeypatch.setattr(vector_store, "search_sparse", lambda *a, **k: [])
+    monkeypatch.setattr(vector_store, "search_images", lambda *a, **k: calls.append("image") or [])
+    monkeypatch.setattr(cache, "get", lambda k: None)
+    monkeypatch.setattr(cache, "put", lambda *a, **k: None)
+    tsrcs, msrcs, route = retriever.retrieve("Học phí ngành CNTT bao nhiêu?", 5)
+    assert route.media == "none" and not msrcs and [s.kind for s in tsrcs] == ["text"]
+    assert calls == [get_settings().qdrant.collection_text]
+    _, msrcs, route = retriever.retrieve("Cho xem ảnh học phí", 5)
+    assert route.media == "required" and "image" in calls
+    assert [s.media_id for s in msrcs] == [7]
 
 
 if __name__ == "__main__":

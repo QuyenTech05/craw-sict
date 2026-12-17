@@ -1,6 +1,5 @@
 """Hợp đồng readiness và timeout query embedding của placement hai VM, chạy offline."""
 import asyncio
-import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -78,7 +77,7 @@ def test_query_budget_limits_retries_and_timeout(monkeypatch):
 
 
 def test_image_query_inherits_embedding_deadline_in_stage_pool(monkeypatch):
-    from sict_crawler.service.retrieval import query_rewriter, retriever
+    from sict_crawler.service.retrieval import retriever
 
     started = Event()
     deadlines = []
@@ -94,7 +93,7 @@ def test_image_query_inherits_embedding_deadline_in_stage_pool(monkeypatch):
         raise RuntimeError("dừng trước truy xuất")
 
     monkeypatch.setattr(retriever, "_query_image_vec", image_embedding)
-    monkeypatch.setattr(query_rewriter, "rewrite", stop_after_image_started)
+    monkeypatch.setattr(embedder, "embed_query", stop_after_image_started)
     with ThreadPoolExecutor(max_workers=1) as pool:
         monkeypatch.setattr(retriever, "_STAGE_POOL", pool)
         with embedder.query_embedding_budget(2):
@@ -156,27 +155,3 @@ def test_incremental_wait_includes_embed():
     from sict_crawler.pipeline import incremental
 
     assert "embed" in incremental.SERVICE_PROBES
-
-
-def test_hybrid_chat_reports_embed_failure(monkeypatch):
-    from sict_crawler.service.retrieval import graph
-
-    def broken(*args, **kwargs):
-        raise embedder.EmbedError("embed unreachable")
-        yield  # generator body
-
-    monkeypatch.setattr(graph, "stream_chat", broken)
-    before = metrics.EMBED_FAILURES.labels("chat_hybrid")._value.get()
-
-    async def run():
-        from sict_crawler.model.schemas import QueryIn
-        events = []
-        async for frame in routes._hybrid_chat_stream(QueryIn(question="test")):
-            events.append(frame)
-        return events
-
-    frames = asyncio.run(run())
-    assert any(json.loads(frame[6:])["error"] == "Dịch vụ embedding tạm thời không sẵn sàng"
-               for frame in frames if '"error"' in frame)
-    assert frames[-1] == "data: [DONE]\n\n"
-    assert metrics.EMBED_FAILURES.labels("chat_hybrid")._value.get() == before + 1

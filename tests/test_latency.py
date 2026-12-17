@@ -80,29 +80,29 @@ def test_rewrite_llm_opt_in(monkeypatch):
 
 
 def test_retrieve_runs_text_and_media_legs_concurrently(monkeypatch):
-    monkeypatch.setattr(get_settings().embedding, "backend", "api")
     monkeypatch.setattr(cache, "get", lambda k: None)
     monkeypatch.setattr(cache, "put", lambda *a, **k: None)
     monkeypatch.setattr(embedder, "embed_query", lambda q: [1.0, 0.0])
-    monkeypatch.setattr(vector_store, "has_sparse", lambda *a, **k: True)
-    monkeypatch.setattr(vector_store, "point_vectors", lambda need: {})
 
-    def hybrid(*a, **k):
+    def dense(*a, **k):
         time.sleep(2 * D)
-        return [{"url": "https://x/1", "title": "t", "content": "c", "score": 0.9, "document_id": 1, "chunk_id": "c1",
-                 "dense_score": 0.7}]
+        return [{"url": "https://x/1", "title": "t", "content": "c", "score": 0.9,
+                 "document_id": 1, "chunk_id": "c1"}]
 
     def media(*a, **k):
         time.sleep(2 * D)
         return []
-    monkeypatch.setattr(query_rewriter, "hybrid_search_text", hybrid)
-    monkeypatch.setattr(retriever, "_media_candidates", media)
-    retriever.retrieve("Cho tôi xem ảnh lễ tốt nghiệp", 5)        # khởi động: lần đầu còn import graph… (không đo)
+
+    monkeypatch.setattr(vector_store, "search_text", dense)
+    monkeypatch.setattr(vector_store, "search_sparse", lambda *a, **k: [])
+    monkeypatch.setattr(retriever, "_search_media", media)
+    monkeypatch.setattr(retriever, "_doc_media", lambda *a, **k: [])
+    retriever.retrieve("Cho tôi xem ảnh lễ tốt nghiệp", 5)
     t = time.perf_counter()
     text, _, route = retriever.retrieve("Cho tôi xem ảnh lễ tốt nghiệp", 5)
     took = time.perf_counter() - t
     assert route.media == "required" and text
-    assert took < 3.2 * D, took                                    # tuần tự = 4 × D
+    assert took < 3.2 * D, took
 
 
 def test_scope_filter_adds_filtered_dense_and_bm25_lists(monkeypatch):
@@ -112,11 +112,11 @@ def test_scope_filter_adds_filtered_dense_and_bm25_lists(monkeypatch):
 
     def dense(vec, limit=8, filter_document_id=None, query_filter=None, collection=None):
         seen.append(("dense", query_filter))
-        return [{"url": "https://x/scoped" if query_filter == "SEC" else "https://x/a", "chunk_id": "c", "score": 0.5}]
+        return [{"url": "https://x/scoped" if query_filter == "SEC" else "https://x/a", "chunk_id": "scoped" if query_filter == "SEC" else "dense", "score": 0.5}]
 
     def sparse(text, terms, limit=8, query_filter=None, collection=None):
         seen.append(("bm25", query_filter))
-        return [{"url": "https://x/scoped" if query_filter == "SEC" else "https://x/b", "chunk_id": "c", "score": 2.0}]
+        return [{"url": "https://x/scoped" if query_filter == "SEC" else "https://x/b", "chunk_id": "scoped" if query_filter == "SEC" else "sparse", "score": 2.0}]
     monkeypatch.setattr(vector_store, "search_text", dense)
     monkeypatch.setattr(vector_store, "keyword_search", sparse)
     monkeypatch.setattr(vector_store, "_and", lambda a, b: b if a is None else (a, b))

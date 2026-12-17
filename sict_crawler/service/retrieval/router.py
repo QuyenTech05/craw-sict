@@ -241,7 +241,8 @@ def media_cap(route: Route, top_k: int, optional_max: int, none_max: int = 0) ->
 
 def gate(route: Route, top_text_hits: list[dict], candidates: list[dict], top_k: int,
          clip_min: float, caption_min: float, optional_max: int = 3,
-         i2i_min: float | None = None, i2t_min: float | None = None, none_max: int = 0) -> list[dict]:
+         i2i_min: float | None = None, i2t_min: float | None = None, none_max: int = 0,
+         *, question: str = "") -> list[dict]:
     """Chọn media hiển thị. candidates: dict có `modality` (doc|clip|caption|caption_kw|i2i|i2t), `raw_score`,
     `document_id`/`doc_id`. top_text_hits: các hit chữ đứng đầu (đã xếp hạng).
 
@@ -257,17 +258,28 @@ def gate(route: Route, top_text_hits: list[dict], candidates: list[dict], top_k:
         return []
     top_docs = [d for d in (_doc_of(h) for h in top_text_hits) if d]
     rank_of_doc = {d: i for i, d in reversed(list(enumerate(top_docs)))}
+    from sict_crawler.core.sparse import question_terms, tokens
+
+    topic = set(question_terms(question)) - {"video", "clip", "anh", "hinh", "chup", "huong", "dan", "gioi", "thieu"}
+    min_overlap = 2 if len(topic) >= 4 else min(1, len(topic))
     url_of_doc: dict[str, str] = {}
+    body_of_doc: dict[str, list[str]] = {}
     for h in top_text_hits:
         d = _doc_of(h)
-        if d and d not in url_of_doc and h.get("url"):
-            url_of_doc[d] = h["url"]
+        if d:
+            if h.get("url"):
+                url_of_doc.setdefault(d, h["url"])
+            body_of_doc.setdefault(d, []).append(h.get("content") or h.get("text") or "")
     best: dict[tuple, dict] = {}
     for h in candidates:
         if not passes(h, clip_min, caption_min, i2i_min, i2t_min):
             continue
         mod = h.get("modality")
         cdoc = min((d for d in _docs_of(h) if d in rank_of_doc), key=lambda d: rank_of_doc[d], default=None)
+        if topic and mod != "i2i":
+            description = " ".join([h.get("title") or "", h.get("caption") or "", *body_of_doc.get(cdoc, [])])
+            if len(topic.intersection(tokens(description))) < min_overlap:
+                continue
         rank = None if cdoc is None else rank_of_doc[cdoc]
         # ảnh giống ảnh người dùng gửi (i2i) là bằng chứng trực tiếp → đứng đầu, không cần thuộc top bài chữ. Truy vấn
         # chỉ có ảnh: "top bài chữ" lại do caption i2t yếu (cosine ~0,38) quyết định → trước đây ảnh trùng 0,99 bị

@@ -442,7 +442,7 @@ def scroll_text(query_filter, limit: int = 200, collection: str | None = None) -
 
 
 def latest_text(sections: list[str], limit: int = 10, since_year: int | None = None,
-                max_points: int = 2000) -> list[dict]:
+                max_points: int = 2000, query_filter=None) -> list[dict]:
     """Bài mới nhất của các mục (`published_at` giảm dần), mỗi bài 1 hit = đoạn đầu (`idx` nhỏ nhất); bỏ file đính kèm
     (là con của bài). Payload không có index ngày → lọc mục + năm (có index) rồi sắp phía client: mục "thong-bao" từ
     năm trước tới nay ~350 điểm, 0,02 s. Dùng cho câu hỏi chỉ gồm "mục + mới nhất" (filters.QueryFilters.latest)."""
@@ -455,7 +455,8 @@ def latest_text(sections: list[str], limit: int = 10, since_year: int | None = N
     for name in text_collections():
         offset, seen = None, 0
         while seen < max_points:
-            points, offset = get_client().scroll(name, scroll_filter=flt, limit=256, offset=offset, with_payload=True)
+            points, offset = get_client().scroll(name, scroll_filter=_and(query_filter, flt),
+                                                  limit=256, offset=offset, with_payload=True)
             seen += len(points)
             for p in points:
                 pl = p.payload

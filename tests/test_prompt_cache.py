@@ -84,7 +84,7 @@ def test_prompt_key_differs_by_context():
 
 def test_key_format_prefixes():
     assert pc.route_cache_key("q", "", "k").startswith("pc:v2:route:")
-    assert pc.prompt_cache_key("q", "", "ctx", "idx").startswith("pc:v2:prompt:")
+    assert pc.prompt_cache_key("q", "", "ctx", "idx").startswith("pc:v3:prompt:")
 
 
 # ── tắt mặc định ───────────────────────────────────────────────────────────────

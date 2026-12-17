@@ -13,6 +13,7 @@ const topbar = document.getElementById('top');   // không đặt tên 'top': tr
 let pendingB64 = null;   // base64 của ảnh đính kèm, không có tiền tố data:
 let pendingUrl = null;   // data: URL để hiện lại ảnh trong bong bóng câu hỏi
 let busy = false;
+const history = [];   // chỉ lưu câu hỏi trong tab hiện tại
 let current = null;      // AbortController của câu hỏi đang chạy (bấm "Cuộc trò chuyện mới" thì huỷ)
 
 function el(tag, cls, text) {
@@ -72,6 +73,7 @@ for (const chip of document.querySelectorAll('.chip')) {
   chip.addEventListener('click', () => ask(chip.dataset.q, null, null));
 }
 newchat.addEventListener('click', () => {
+  history.length = 0;
   if (current) current.abort();
   log.textContent = '';
   empty.hidden = false;
@@ -236,7 +238,7 @@ async function ask(q, b64, imgUrl) {
     const res = await fetch('/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({question: q, top_k: 8, image: b64}),
+      body: JSON.stringify({question: q, top_k: 8, image: b64, history}),
       signal: ctrl.signal,
     });
     if (!res.ok || !res.body) throw new Error(httpError(res.status));
@@ -286,6 +288,10 @@ async function ask(q, b64, imgUrl) {
     body.classList.remove('streaming');
     if (!raw) fail('Không nhận được câu trả lời từ máy chủ.');
     else if (!done) fail('Kết nối bị ngắt giữa chừng, câu trả lời có thể chưa trọn.');
+    else if (q && current === ctrl) {
+      history.push({role: 'user', content: q});
+      if (history.length > 4) history.shift();
+    }
   } catch (e) {
     if (e.name === 'AbortError') return;
     fail(e instanceof TypeError ? 'Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.' : e.message);

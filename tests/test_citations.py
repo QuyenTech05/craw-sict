@@ -109,8 +109,8 @@ def test_image_block_from_caption_payload(monkeypatch):
 
 
 def test_linked_hits_use_block_neighbours_before_similarity(monkeypatch):
-    monkeypatch.setattr(retriever, "_image_block", lambda mk, d: 7 if mk == "sim1" else None)
-    monkeypatch.setattr(retriever, "_chunks_around", lambda d, b, limit=2: [{"chunk_id": f"near{d}-{b}", "url": "u", "score": 0.0}])
+    monkeypatch.setattr(retriever, "_image_block", lambda mk, d, qf: 7 if mk == "sim1" else None)
+    monkeypatch.setattr(retriever, "_chunks_around", lambda d, b, limit=2, qf=None: [{"chunk_id": f"near{d}-{b}", "url": "u", "score": 0.0}])
     monkeypatch.setattr(vector_store, "search_text", lambda v, limit=2, filter_document_id=None, query_filter=None, collection=None: [
         {"chunk_id": f"sim{filter_document_id}", "url": "u2", "score": 0.7, "kind": "text"}])
     kept = [{"modality": "i2i", "media_key": "sim1", "document_id": [5]},

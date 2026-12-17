@@ -22,10 +22,10 @@ Tesseract.js tạo worker `vie+eng` theo request, dùng `TESSDATA_URL` nếu đ�
 
 ## Tích hợp retrieval
 
-VM API gọi `add_query_ocr` trong `sict_crawler/api/mvp_ocr.py` sau khi retrieval ảnh đã xong, trước khi sinh câu trả lời. Khi `MVP_OCR_POLICY=weak`, OCR chỉ kích hoạt khi `sufficient=false` hoặc câu hỏi muốn đọc chữ. Khi `always`, mọi query kèm ảnh đủ điều kiện đều thử OCR. VM dùng timeout HTTP **18 giây** và chỉ gửi ảnh tối đa 3 MiB.
+API gọi `read_query_ocr` trong `sict_crawler/api/mvp_ocr.py` trước truy xuất khi truy vấn ảnh yêu cầu đọc chữ và `MVP_OCR_POLICY` là `weak` hoặc `always`. Hai giá trị giữ cùng cách kích hoạt trên baseline. API dùng timeout HTTP **18 giây** và chỉ gửi ảnh tối đa 3 MiB. Chữ OCR bổ sung vào câu tìm kiếm duy nhất và đi cùng vector ảnh. Nguồn trích dẫn đến từ kết quả tìm trên SICT.
 
-Khi OCR trả text, API tìm lại SICT bằng câu hỏi kết hợp OCR (text-only) trong budget embedding. Nếu retrieval mới đủ evidence, context và citations lấy từ kết quả tìm lại. Khi không có evidence đủ, chỉ trả OCR với nhãn chưa xác minh và loại citations/context không liên quan. Trường hợp Function lỗi hoặc trả rỗng, response tiếp tục theo dữ liệu retrieval ban đầu.
+Khi Function lỗi hoặc trả rỗng, API tìm bằng các tín hiệu còn lại. Chữ OCR từ ảnh đính kèm có nhãn riêng trong ngữ cảnh và trạng thái xác minh dựa trên nội dung các nguồn chữ SICT.
 
 ## Kiểm chứng
 
-Test offline/mock ở `vercel/tests/ocr.test.mjs` và `tests/test_mvp_ocr_fallback.py` bao gồm success, token, ảnh sai định dạng, quá size, timeout và thứ tự retrieval → OCR → text re-query → answer. Cần chạy thêm trên Vercel thật với ảnh poster tiếng Việt, ảnh banner không chữ, ảnh WebP và trường hợp thiếu traineddata để đo latency, cold start, chất lượng OCR.
+Test offline/mock ở `vercel/tests/ocr.test.mjs` và `tests/test_mvp_ocr_fallback.py` bao gồm xác thực token, lỗi định dạng hoặc dịch vụ, kết quả OCR rỗng và thứ tự OCR → retrieval → nguồn → câu trả lời. Cần chạy thêm trên Vercel thật với ảnh poster tiếng Việt, ảnh banner không chữ, ảnh WebP và trường hợp thiếu traineddata để đo latency, cold start, chất lượng OCR.

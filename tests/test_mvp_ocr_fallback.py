@@ -1,15 +1,19 @@
-"""OCR Vercel chỉ chạy sau retrieval và khi opt-in, degrade gracefully."""
+"""OCR truy vấn chạy trước retrieval, giữ ảnh đầu vào và degrade khi dịch vụ lỗi."""
 import asyncio
 import base64
 import io
+import json
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from sict_crawler.api import mvp_ocr
+from sict_crawler.api import mvp_ocr, routes
+from sict_crawler.core.config import get_settings
 from sict_crawler.model.schemas import QueryIn, Source
+from sict_crawler.repository import cache
+from sict_crawler.service.retrieval import retriever, router, vlm
 
 
 with io.BytesIO() as buffer:
@@ -17,208 +21,88 @@ with io.BytesIO() as buffer:
     IMAGE = base64.b64encode(buffer.getvalue()).decode()
 
 
-def _result(sufficient=True):
-    return {"context": "[1] Trang tuyển sinh SICT", "sufficient": sufficient,
-            "text": [], "media": []}
-
-
-def test_ocr_default_off_does_not_call_network(monkeypatch):
-    monkeypatch.delenv("MVP_OCR_POLICY", raising=False)
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    result = _result(sufficient=False)
-    assert asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE), result)) is result
-
-
-def test_ocr_requeries_sict_text_and_updates_citations(monkeypatch):
+@pytest.fixture
+def ocr_http(monkeypatch):
     monkeypatch.setenv("MVP_OCR_POLICY", "weak")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
+    monkeypatch.setenv("MVP_OCR_URL", "https://demo.example/api/ocr")
     monkeypatch.setenv("MVP_OCR_TOKEN", "key")
+    original = httpx.AsyncClient
+
+    def install(handler):
+        transport = httpx.MockTransport(handler)
+        monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient",
+                            lambda **kwargs: original(transport=transport, **kwargs))
+    return install
+
+
+def test_ocr_skips_unrequested_and_default_off(monkeypatch, ocr_http):
+    ocr_http(lambda request: pytest.fail("OCR chưa được yêu cầu"))
+    assert asyncio.run(mvp_ocr.read_query_ocr(QueryIn(question="Ai trong ảnh?", image=IMAGE))) is None
+    assert asyncio.run(mvp_ocr.read_query_ocr(QueryIn(image=IMAGE))) is None
+    monkeypatch.delenv("MVP_OCR_POLICY")
+    assert asyncio.run(mvp_ocr.read_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE))) is None
+
+
+@pytest.mark.parametrize(("body", "status"), [
+    ({"text": "   "}, "empty"), ([], "unavailable"), ({"text": "..."}, "empty"),
+])
+def test_ocr_bad_or_empty_response(ocr_http, body, status):
+    ocr_http(lambda request: httpx.Response(200, json=body))
+    result = asyncio.run(mvp_ocr.read_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE)))
+    assert result == {"status": status}
+
+
+def test_ocr_failure_is_reported(ocr_http):
+    ocr_http(lambda request: httpx.Response(503))
+    result = asyncio.run(mvp_ocr.read_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE)))
+    assert result == {"status": "unavailable"}
+
+
+@pytest.mark.parametrize("has_source", [True, False])
+def test_ocr_precedes_single_multimodal_retrieval(monkeypatch, ocr_http, has_source):
     calls = []
+    monkeypatch.setattr(cache, "get", lambda *a: None)
+    monkeypatch.setattr(cache, "put", lambda *a: None)
+    monkeypatch.setattr(get_settings().llm, "answer_with_image", True)
 
-    def serve(request):
-        calls.append(request)
+    def read(request):
+        calls.append("ocr")
         assert request.headers["authorization"] == "Bearer key"
+        assert json.loads(request.content) == {"image_base64": IMAGE}
         return httpx.Response(200, json={"text": "Hội thảo AI", "language": "vie+eng"})
 
-    client = httpx.AsyncClient(transport=httpx.MockTransport(serve))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    from sict_crawler.service.retrieval import agent
-    retrievals = []
+    ocr_http(read)
+    source = Source(url="https://sict.haui.edu.vn/vn/tin-tuc/hoi-thao", title="Hội thảo AI",
+                    kind="text", score=.9, cosine=.9, content="Hội thảo AI được tổ chức tại SICT.")
 
-    def search(question, top_k, image, filters):
-        retrievals.append((question, top_k, image, filters))
-        return {**_result(), "context": "[1] Hội thảo AI — sict.haui.edu.vn",
-                "text": [Source(url="https://sict.haui.edu.vn/vn/hoi-thao-ai", title="Hội thảo AI",
-                                kind="text", score=0.9)]}
+    def search(question, top_k, image, filters, *, ocr_text):
+        calls.append("retrieval")
+        assert question == "Đọc chữ trong ảnh" and image == IMAGE
+        assert top_k == 5 and filters == {"year_from": 2025}
+        assert ocr_text == "Hội thảo AI"
+        return ([source] if has_source else [], [],
+                router.Route(media="optional", inputs=["text", "image"], image_status="ok"))
 
-    monkeypatch.setattr(agent, "run", search)
-    q = QueryIn(question="Đây là sự kiện nào?", image=IMAGE)
-    initial = _result(sufficient=False)
-    outcome = asyncio.run(mvp_ocr.add_query_ocr(q, initial))
-    assert len(calls) == 1
-    assert retrievals == [("Đây là sự kiện nào?\nHội thảo AI", 8, None, None)]
-    assert outcome["ocr"] == {"status": "ok", "text": "Hội thảo AI", "language": "vie+eng",
-                              "source_verified": True}
-    assert outcome["text"][0].url.endswith("hoi-thao-ai")
-    assert "Trang tuyển sinh" not in outcome["context"]
-    assert outcome["sufficient"] is True
-    assert initial["context"] == "[1] Trang tuyển sinh SICT"
+    def answer(question, context, image, *, state):
+        calls.append("answer")
+        assert image is None and "chưa được xác minh trên SICT" in context
+        state.update(finish="done")
+        yield "Chữ trên ảnh là Hội thảo AI." + (" [1]" if has_source else "")
 
-
-def test_ocr_without_verified_source_removes_visual_citations(monkeypatch):
-    from sict_crawler.service.retrieval import agent
-    monkeypatch.setenv("MVP_OCR_POLICY", "always")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda req: httpx.Response(200, json={"text": "Hội thảo AI", "language": "vie"})))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    monkeypatch.setattr(agent, "run", lambda *args: {**_result(sufficient=False), "text": []})
-    original = {**_result(sufficient=False), "text": [Source(
-        url="https://sict.haui.edu.vn/vn/khac", title="Không liên quan", kind="text", score=0.5)]}
-    output = asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Sự kiện?", image=IMAGE), original))
-    assert output["text"] == [] and output["media"] == []
-    assert output["sufficient"] is False
-    assert output["ocr"]["source_verified"] is False
-    assert "chưa được xác minh" in output["context"]
-
-
-def test_ocr_requery_failure_does_not_reuse_unrelated_visual_sources(monkeypatch):
-    from sict_crawler.service.retrieval import agent
-    monkeypatch.setenv("MVP_OCR_POLICY", "always")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda req: httpx.Response(200, json={"text": "Hội thảo AI", "language": "vie"})))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-
-    def unavailable(*args):
-        raise RuntimeError("index offline")
-
-    monkeypatch.setattr(agent, "run", unavailable)
-    original = {**_result(sufficient=False), "text": [Source(
-        url="https://sict.haui.edu.vn/vn/khac", title="Không liên quan", kind="text", score=0.5)]}
-    output = asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Đọc chữ poster", image=IMAGE), original))
-    assert output["ocr"]["status"] == "unverified"
-    assert output["ocr"]["reason"] == "retrieval_unavailable"
-    assert output["ocr"]["source_verified"] is False
-    assert output["text"] == [] and output["media"] == []
-    assert output["sufficient"] is False
-    assert "chưa được xác minh" in output["context"]
-
-
-def test_ocr_explicit_read_text_and_failed_upstream(monkeypatch):
-    monkeypatch.setenv("MVP_OCR_POLICY", "weak")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(504)))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    q = QueryIn(question="Trong ảnh ghi gì?", image=IMAGE)
-    outcome = asyncio.run(mvp_ocr.add_query_ocr(q, _result(sufficient=True)))
-    assert outcome["ocr"]["status"] == "unavailable"
-    assert outcome["context"] == _result()["context"]
-
-
-def test_ocr_skips_unneeded_or_invalid_inputs(monkeypatch):
-    monkeypatch.setenv("MVP_OCR_POLICY", "weak")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    enough = _result()
-    assert asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Ai trong ảnh?", image=IMAGE), enough)) is enough
-    invalid = asyncio.run(mvp_ocr.add_query_ocr(QueryIn.model_construct(question="Đọc chữ", image="??"), enough))
-    assert invalid["ocr"] == {"status": "skipped", "reason": "invalid_image"}
-
-
-def test_hybrid_chat_ocr_after_retrieval_before_answer(monkeypatch):
-    from sict_crawler.api.routes import app
-    from sict_crawler.core.config import get_settings
-    from sict_crawler.service.retrieval import graph, prompt_cache
-
-    monkeypatch.setattr(get_settings().llm, "router_mode", "hybrid")
-    monkeypatch.setenv("MVP_OCR_POLICY", "weak")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    stages = []
-
-    class FakeGraph:
-        def stream(self, state, **kwargs):
-            stages.append("retrieval")
-            result = _result(sufficient=False)
-            yield from graph._answer_events(state["question"], state["image"],
-                                             state["postprocess_result"](result))
-
-    def recognize(request):
-        stages.append("ocr")
-        return httpx.Response(200, json={"text": "Hội thảo AI", "language": "vie+eng"})
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(recognize))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    monkeypatch.setattr(graph, "_chat_graph", FakeGraph())
-    from sict_crawler.service.retrieval import agent
-    monkeypatch.setattr(agent, "run", lambda *args: {
-        **_result(), "context": "[1] Hội thảo AI", "text": [Source(
-            url="https://sict.haui.edu.vn/vn/hoi-thao-ai", title="Hội thảo AI",
-            kind="text", score=0.95, cite="Hội thảo AI")],
-    })
-
-    def stream_answer(question, context, image, *, state=None):
-        stages.append("answer")
-        assert "Hội thảo AI" in context
-        yield "Hội thảo AI"
-        if state is not None:
-            state["finish"] = "done"
-
-    monkeypatch.setattr(prompt_cache, "stream_answer_cached", stream_answer)
-    with TestClient(app) as api_client:
-        response = api_client.post("/chat", json={"question": "Đây là sự kiện nào?", "image": IMAGE})
-    events = [__import__("json").loads(frame[6:]) for frame in response.text.splitlines()
-              if frame.startswith("data: ") and frame != "data: [DONE]"]
-    assert response.status_code == 200
-    assert stages == ["retrieval", "ocr", "answer"]
-    assert events[0]["status"]["ocr"]["status"] == "ok"
-    assert events[-1]["citations"][0]["url"].endswith("hoi-thao-ai")
-    assert response.text.endswith("data: [DONE]\n\n")
-
-
-@pytest.mark.parametrize("body,status", [([], "unavailable"), ({"text": "  "}, "empty")])
-def test_ocr_bad_or_empty_response_preserves_visual(monkeypatch, body, status):
-    monkeypatch.setenv("MVP_OCR_POLICY", "always")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=body)))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    original = _result()
-    outcome = asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE), original))
-    assert outcome == {**original, "ocr": {"status": status}}
-
-
-def test_ocr_out_of_scope_skips_network(monkeypatch):
-    monkeypatch.setenv("MVP_OCR_POLICY", "always")
-    original = {**_result(False), "oos": True}
-    outcome = asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE), original))
-    assert outcome is original
-
-
-def test_ocr_weak_requery_keeps_verified_visual_and_isolates_cache(monkeypatch):
-    from sict_crawler.service.retrieval import agent, retriever
-    monkeypatch.setenv("MVP_OCR_POLICY", "always")
-    monkeypatch.setenv("MVP_OCR_URL", "https://demo.vercel.app/api/ocr")
-    monkeypatch.setenv("MVP_OCR_TOKEN", "key")
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"text": "Hội thảo AI"})))
-    monkeypatch.setattr(mvp_ocr.httpx, "AsyncClient", lambda **kwargs: client)
-    keys = []
-    def search(question, top_k, image, filters):
-        keys.append(retriever.query_cache_key(question, top_k))
-        assert retriever.OCR_CACHE_SCOPE.get()
-        return {**_result(), "text": [Source(url="https://example.com/fake", title="Fake", kind="text", score=1)]}
-    monkeypatch.setattr(agent, "run", search)
-    original = {**_result(), "text": [Source(url="https://sict.haui.edu.vn/vn/verified", title="Verified", kind="text", score=0.9)]}
-    outcome = asyncio.run(mvp_ocr.add_query_ocr(QueryIn(question="Đọc chữ", image=IMAGE), original))
-    assert outcome["text"] == original["text"]
-    assert outcome["sufficient"] is True
-    assert outcome["context"].startswith(original["context"])
-    assert "Hội thảo AI" in outcome["context"]
-    assert outcome["ocr"]["source_verified"] is False
-    assert keys != [retriever.query_cache_key("Đọc chữ\nHội thảo AI", 8)]
-    assert not retriever.OCR_CACHE_SCOPE.get()
+    monkeypatch.setattr(retriever, "retrieve", search)
+    monkeypatch.setattr(vlm, "stream_answer", answer)
+    client = TestClient(routes.app)
+    payload = {"question": "Đọc chữ trong ảnh", "image": IMAGE, "top_k": 5, "filters": {"year_from": 2025}}
+    query = client.post("/query", json=payload)
+    chat = client.post("/chat", json=payload)
+    assert query.status_code == chat.status_code == 200
+    assert calls == ["ocr", "retrieval", "ocr", "retrieval", "answer"]
+    result = query.json()
+    assert result["attempts"] == 1 and result["ocr"]["source_verified"] == has_source
+    assert result["ocr"]["status"] == ("ok" if has_source else "unverified")
+    assert bool(result["citations"]) == has_source
+    events = [json.loads(line[6:]) for line in chat.text.splitlines() if line.startswith("data: {")]
+    assert events[0]["status"]["ocr"] == result["ocr"]
+    assert events[1] == {"text": result["text"], "media": result["media"]}
+    assert "delta" in events[2] and events[-1]["citations"] == result["citations"]
+    assert chat.text.endswith("data: [DONE]\n\n")

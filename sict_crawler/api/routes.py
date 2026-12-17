@@ -20,9 +20,10 @@ from starlette.concurrency import run_in_threadpool
 
 from sict_crawler.model.orm import MediaAsset
 from sict_crawler.model.schemas import QueryIn
-from sict_crawler.api.mvp_ocr import add_query_ocr
+from sict_crawler.api.mvp_ocr import read_query_ocr
 from sict_crawler.repository import cache, db, storage
-from sict_crawler.service.retrieval import citations
+from sict_crawler.service.retrieval import citations, query_rewriter
+from sict_crawler.service.retrieval.agent import PARTIAL_CONTEXT_NOTE
 
 app = FastAPI(title="SICT RAG API")
 from sict_crawler.api.mvp_jobs import router as mvp_jobs_router
@@ -31,16 +32,30 @@ app.include_router(mvp_jobs_router)
 from sict_crawler.api import metrics as _metrics  # noqa: E402 — D13: GET /metrics (HTTP + pipeline) cho Alloy / Grafana Cloud
 
 _metrics.instrument(app)
-_GRAPH_REFRESH_SEC = 600
 
 
-def _run_query(q: QueryIn):
+def _run_query(q: QueryIn, *, ocr: dict | None = None, original_question: str | None = None):
     """Threadpool dùng ngân sách HTTP embedding riêng cho request, không ảnh hưởng bulk ingest."""
     from sict_crawler.service.embedding.embedder import query_embedding_budget
     from sict_crawler.service.retrieval import agent
 
     with query_embedding_budget():
-        return agent.run(q.question, q.top_k, q.image, q.filters)
+        kwargs = {"ocr": ocr} if ocr is not None else {}
+        if original_question is not None:
+            kwargs["original_question"] = original_question
+        return agent.run(q.question, q.top_k, q.image, q.filters, **kwargs)
+
+
+async def _retrieve_request(q: QueryIn) -> tuple[str, dict]:
+    previous = next((turn.content.strip() for turn in reversed(q.history)
+                     if turn.role == "user" and turn.content.strip()), "")
+    question = query_rewriter.prepare_question(q.question, previous, has_image=bool(q.image))
+    prepared = q.model_copy(update={"question": question})
+    ocr = await read_query_ocr(q)
+    kwargs = {"ocr": ocr} if ocr is not None else {}
+    if question != q.question:
+        kwargs["original_question"] = q.question
+    return question, await run_in_threadpool(_run_query, prepared, **kwargs)
 
 
 async def _readiness_checks() -> dict[str, bool]:
@@ -106,30 +121,6 @@ async def readyz():
                     status_code=200 if ready else 503, media_type="application/json")
 
 
-async def _refresh_graph() -> None:
-    """Nạp danh bạ khái niệm (graph D33) từ Postgres. Lỗi/không có PG → giữ bản cũ (hoặc tắt graph)."""
-    import asyncio
-
-    from sict_crawler.service.graph import graph as G
-    from sict_crawler.service.graph import graphsync
-    try:
-        async with db.get_session() as s:
-            gaz = await asyncio.wait_for(graphsync.load_gazetteer(s), timeout=20)
-        G.set_current(gaz if len(gaz) else None)
-        print(f"[graph] danh bạ {len(gaz)} khái niệm")
-    except Exception as e:  # noqa: BLE001
-        print(f"[graph] không nạp được danh bạ: {e}")
-
-
-@app.on_event("startup")
-async def _graph_startup() -> None:
-    import asyncio
-
-    async def loop():
-        while True:
-            await _refresh_graph()
-            await asyncio.sleep(_GRAPH_REFRESH_SEC)
-    app.state.graph_task = asyncio.create_task(loop())
 UI_DIR = Path(__file__).parent / "ui"
 
 _MEDIA_TTL = 86400    # bytes ảnh theo media_id (≤1MB mới cache)
@@ -146,7 +137,7 @@ async def query(q: QueryIn):
     # agent.run đồng bộ (Qdrant, embed, LLM): gọi thẳng trong handler async thì chặn event loop → mọi request
     # (cả /metrics của Alloy) xếp hàng tuần tự; tải 4 luồng 2026-10-21: p50 0,4 → 1,6 s, scrape /metrics 30 s, up=0
     try:
-        res = await add_query_ocr(q, await run_in_threadpool(_run_query, q))
+        _, res = await _retrieve_request(q)
     except EmbedError as exc:
         _metrics.EMBED_FAILURES.labels("query").inc()
         raise HTTPException(status_code=503, detail="Dịch vụ embedding tạm thời không sẵn sàng") from exc
@@ -168,20 +159,20 @@ async def query(q: QueryIn):
 async def chat(q: QueryIn):
     """SSE streaming qua agent loop: status (attempts) → sources event →
     streamed LLM answer (context echo fallback if no LLM key)."""
-    from sict_crawler.core.config import get_settings
     from sict_crawler.service.embedding.embedder import EmbedError
-    from sict_crawler.service.retrieval import vlm
-    if get_settings().llm.router_mode == "hybrid":
-        return StreamingResponse(_hybrid_chat_stream(q), media_type="text/event-stream")
+
     try:
-        res = await add_query_ocr(q, await run_in_threadpool(_run_query, q))
+        question, res = await _retrieve_request(q)
     except EmbedError as exc:
         _metrics.EMBED_FAILURES.labels("chat").inc()
         raise HTTPException(status_code=503, detail="Dịch vụ embedding tạm thời không sẵn sàng") from exc
     tsrcs, msrcs, context = res["text"], res["media"], res["context"]
     if not res["sufficient"]:
-        context = ("(Lưu ý: tài liệu tìm được chỉ liên quan một phần, "
-                   "câu trả lời có thể chưa đầy đủ.)\n\n" + context)
+        from sict_crawler.core.config import get_settings
+        llm = get_settings().llm
+        budget = llm.list_context_chars if res.get("list_question") else llm.context_chars
+        if len((PARTIAL_CONTEXT_NOTE + context).encode()) <= budget:
+            context = PARTIAL_CONTEXT_NOTE + context
 
     async def gen():
         if q.image and not q.question.strip() and res.get('image_status') == 'embedding_failed' and not (res.get('ocr') or {}).get('text'):
@@ -211,7 +202,7 @@ async def chat(q: QueryIn):
                 # T2 prompt cache (spec: docs/prompt_caching_multi_tier.md): hit → stream lại từ
                 # cache, không gọi LLM. Default tắt; mọi key chứa đủ model/context/index.
                 from sict_crawler.service.retrieval.prompt_cache import stream_answer_cached
-                gen = stream_answer_cached(q.question.strip() or IMAGE_ONLY_QUESTION, context, q.image, state=generation)
+                gen = stream_answer_cached(question or IMAGE_ONLY_QUESTION, context, state=generation)
                 for chunk in gen:
                     q_out.put(chunk)
             finally:
@@ -242,57 +233,6 @@ async def chat(q: QueryIn):
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
-
-
-async def _hybrid_chat_stream(q: QueryIn):
-    """Chuyển graph.stream đồng bộ sang SSE mà không chặn event loop."""
-    import asyncio
-    import queue
-    import threading
-
-    events: queue.Queue = queue.Queue()
-    sentinel = object()
-    def worker():
-        got_status = got_sources = got_done = False
-        try:
-            # Import/compile LangGraph nằm trong worker, không chặn event loop ở request đầu.
-            from sict_crawler.service.retrieval import graph
-            from sict_crawler.service.embedding.embedder import EmbedError, query_embedding_budget
-            with query_embedding_budget():
-                # Hook chạy trong worker sau retrieval, trước status và sinh câu trả lời.
-                # Khi không có ảnh, giữ tuyến streaming hybrid hiện tại.
-                postprocess = (lambda result: asyncio.run(add_query_ocr(q, result))) if q.image else None
-                for event in graph.stream_chat(q.question, q.top_k, q.image, q.filters, postprocess):
-                    got_status = got_status or 'status' in event
-                    got_sources = got_sources or 'text' in event
-                    got_done = got_done or bool(event.get('done'))
-                    events.put(event)
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).exception('Luồng graph chat thất bại')
-            if isinstance(exc, EmbedError):
-                _metrics.EMBED_FAILURES.labels("chat_hybrid").inc()
-                events.put({'error': 'Dịch vụ embedding tạm thời không sẵn sàng'})
-            if not got_done:
-                if not got_status:
-                    events.put({'status': {'attempts': 0, 'sufficient': False}})
-                if not got_sources:
-                    events.put({'text': [], 'media': []})
-                events.put({'delta': 'Không thể hoàn tất câu trả lời.'})
-                events.put({'citations': []})
-                events.put({'done': True})
-        finally:
-            events.put(sentinel)
-    threading.Thread(target=worker, daemon=True).start()
-    loop = asyncio.get_running_loop()
-    while True:
-        event = await loop.run_in_executor(None, events.get)
-        if event is sentinel:
-            break
-        if event.get('done'):
-            yield 'data: [DONE]\n\n'
-        else:
-            yield f'data: {json.dumps(event)}\n\n'
 
 
 @app.get("/", response_class=HTMLResponse)

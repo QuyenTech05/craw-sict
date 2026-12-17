@@ -123,26 +123,14 @@ def test_rrf_keeps_cosine_from_any_dense_list():
     assert query_rewriter._rrf(dense, bm25_first)[0]["dense_score"] == 0.6
 
 
-def test_retrieve_passes_name_phrases_of_original_question(monkeypatch):
-    monkeypatch.setattr(get_settings().embedding, "backend", "api")
+def test_retrieve_preserves_proper_name_in_both_core_legs(monkeypatch):
     monkeypatch.setattr(cache, "get", lambda k: None)
     monkeypatch.setattr(cache, "put", lambda *a, **k: None)
-    monkeypatch.setattr(embedder, "embed_query", lambda q: [1.0, 1.0])
-    monkeypatch.setattr(vector_store, "has_sparse", lambda *a, **k: True)
+    embedded, lexemes = [], []
+    monkeypatch.setattr(embedder, "embed_query", lambda q: embedded.append(q) or [1.0, 1.0])
     monkeypatch.setattr(vector_store, "search_text", lambda *a, **k: [_hit(1, 0.9)])
-    monkeypatch.setattr(vector_store, "keyword_search", lambda *a, **k: [])
-    monkeypatch.setattr(vector_store, "point_vectors", lambda need: {})
-    monkeypatch.setattr(query_rewriter, "rewrite", lambda x: {"rewritten": x, "terms": [], "route_llm": None})
-    got = {}
-    orig = query_rewriter.hybrid_search_text
-
-    def spy(*a, **k):
-        got["phrases"] = k.get("phrases")
-        return orig(*a, **k)
-    monkeypatch.setattr(query_rewriter, "hybrid_search_text", spy)
-    retriever.retrieve("khoảnh khắc của sinh viên Phạm Văn Tùng", 5)
-    assert got["phrases"] == ["Phạm Văn Tùng"]
-    retriever.retrieve("Học phí năm 2025", 5)
-    assert got["phrases"] == []
-
-
+    monkeypatch.setattr(vector_store, "search_sparse", lambda q, **k: lexemes.append(q) or [])
+    monkeypatch.setattr(vector_store, "phrase_filter", lambda *a: pytest.fail("nhánh tên riêng thừa"))
+    question = "Kỷ niệm của sinh viên Phạm Văn Tùng"
+    retriever.retrieve(question, 5)
+    assert embedded == lexemes == [question]

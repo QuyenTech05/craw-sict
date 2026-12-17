@@ -74,28 +74,49 @@ def _date_tag(s: Source) -> str:
     return f" ({p[2]}/{p[1]}/{p[0]})" if len(p) == 3 else ""
 
 
-MIN_SOURCE_CHARS = 400   # nhiều nguồn: mỗi nguồn vẫn giữ ít nhất chừng này ký tự
+def _render_context(tsrcs: list[Source], msrcs: list[Source], per: int, media_first: bool) -> str:
+    text_parts = [f"[{i}] ({s.kind}) {(s.cite or s.title or s.url)[:240]}{_date_tag(s)}\n"
+                  f"{(s.content or s.excerpt)[:per]}" for i, s in enumerate(tsrcs, 1)]
+    media_parts = _media_parts(msrcs, len(tsrcs) + 1, per)
+    parts = media_parts + text_parts if media_first else text_parts + media_parts
+    return "\n\n---\n\n".join(parts)
+
+
+def fit_context(tsrcs: list[Source], msrcs: list[Source], *,
+                source_chars: int | None = None, context_chars: int | None = None,
+                media_first: bool = False) -> tuple[list[Source], list[Source], str, int]:
+    """Cắt theo ngân sách byte UTF-8, ước lượng bảo thủ cho token khi gateway không lộ tokenizer.
+
+    Tính cả nhãn, số trích dẫn và ngăn cách. Bỏ nguồn cuối nếu chỉ riêng nhãn đã gần hết ngân sách.
+    Thứ tự hiển thị có thể ưu tiên media, số trích dẫn luôn đánh chữ trước.
+    """
+    cfg = get_settings().llm
+    budget = cfg.context_chars if context_chars is None else max(0, context_chars)
+    tsrcs, msrcs = list(tsrcs), list(msrcs)
+    if not (tsrcs or msrcs):
+        return tsrcs, msrcs, "", 0
+    while len(_render_context(tsrcs, msrcs, 1, media_first).encode()) > budget:
+        tail = tsrcs if not msrcs or (media_first and tsrcs) else msrcs
+        tail.pop()
+
+    lo, hi = 0, source_chars or cfg.source_chars
+    full = _render_context(tsrcs, msrcs, hi, media_first)
+    if len(full.encode()) <= budget:
+        return tsrcs, msrcs, full, hi
+    while lo < hi:
+        middle = (lo + hi + 1) // 2
+        if len(_render_context(tsrcs, msrcs, middle, media_first).encode()) <= budget:
+            lo = middle
+        else:
+            hi = middle - 1
+    return tsrcs, msrcs, _render_context(tsrcs, msrcs, lo, media_first), lo
 
 
 def build_context(tsrcs: list[Source], msrcs: list[Source],
                   source_chars: int | None = None, context_chars: int | None = None,
                   media_first: bool = False) -> str:
-    """D27: mỗi nguồn đưa nội dung đầy đủ (`content`, rỗng ở bản cache cũ → excerpt), cắt ở min(source_chars,
-    context_chars / số nguồn) — chia đều để nguồn cuối không bị cắt mất (câu hỏi liệt kê có tới 10 nguồn).
-    media_first (2026-11-12): khối ảnh/video xếp TRƯỚC nguồn chữ (câu đòi ảnh/video) — RAGAS 11-11: context_precision
-    nhóm 8 câu đòi media 0,37 → 0,80 vì giám khảo coi unit đứng đầu quan trọng hơn; số [n] KHÔNG đổi (text vẫn
-    [1..n], media [n+1..]) nên trích dẫn LLM và citations phía server giữ nguyên."""
-    cfg = get_settings().llm
-    srcs = tsrcs + msrcs
-    per = source_chars or cfg.source_chars
-    if srcs:
-        per = max(MIN_SOURCE_CHARS, min(per, (context_chars or cfg.context_chars) // len(srcs)))
-    # D24: nguồn đánh số [1]…[n] (chữ trước, media sau) — LLM trích dẫn bằng [n], citations.enforce kiểm lại
-    text_parts = [f"[{i}] ({s.kind}) {s.cite or s.title or s.url}{_date_tag(s)}\n{(s.content or s.excerpt)[:per]}"
-                  for i, s in enumerate(tsrcs, 1)]
-    media_parts = _media_parts(msrcs, len(tsrcs) + 1, per)
-    parts = media_parts + text_parts if media_first else text_parts + media_parts
-    return "\n\n---\n\n".join(parts)
+    return fit_context(tsrcs, msrcs, source_chars=source_chars, context_chars=context_chars,
+                       media_first=media_first)[2]
 
 
 # Phần đầu caption lặp lại header bài (doc_rules.image_caption_text: "Tiêu đề | Mục | dd/mm/yyyy. alt. OCR")
@@ -104,7 +125,10 @@ _CAPTION_HEAD = re.compile(r"(?:\s*\|\s*[^|.]+){0,2}\.\s*")
 
 def media_text(s: Source) -> str:
     """Chữ riêng của một ảnh/video: caption bỏ header bài và alt trùng tiêu đề (còn alt khác, OCR, phụ đề)."""
+    # excerpt của ảnh chưa có caption có thể là khóa object store.
     t = (s.content or s.excerpt or "").strip()
+    if not s.content and re.match(r"^(?:media/|s3://)", t):
+        return ""
     title = (s.title or "").strip()
     if not title or not t.startswith(title):
         return t
@@ -129,7 +153,7 @@ def _media_parts(msrcs: list[Source], start: int, per: int) -> list[str]:
     for items in groups.values():
         first = items[0][1]
         # Tên bài (không kèm mục: cite "Bài › Mục:" + "(ngày)" làm model tưởng không có ngày đăng, g064) + "đăng ngày"
-        head = [f"Bài: {first.title or first.cite or first.url}"]
+        head = [f"Bài: {(first.title or first.cite or first.url)[:240]}"]
         if _date_tag(first):
             head.append("đăng ngày " + _date_tag(first).strip(" ()"))
         counts: dict[str, int] = {}
@@ -139,9 +163,11 @@ def _media_parts(msrcs: list[Source], start: int, per: int) -> list[str]:
         lines = [" — ".join(head)]
         for i, s in items:
             text = media_text(s)[:per]
+            timestamp = f" @ {s.timestamp:g}s" if s.timestamp is not None else ""
             label = "phụ đề / chữ trong video (máy đọc, có thể sai)" if _kind_vi(s.kind) == "video" \
                 else "chữ đọc từ ảnh (OCR, có thể sai)"
-            lines.append(f"[{i}] ({s.kind}) {label}: {text}" if text else f"[{i}] ({s.kind}) không có chữ đọc được")
+            lines.append(f"[{i}] ({s.kind}{timestamp}) {label}: {text}" if text
+                         else f"[{i}] ({s.kind}{timestamp}) không có chữ đọc được")
         parts.append("\n".join(lines))
     return parts
 

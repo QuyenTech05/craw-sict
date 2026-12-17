@@ -96,7 +96,7 @@ def prompt_cache_key(question: str, image_hash: str, context: str, index_fingerp
         index_fingerprint,
         cfg.prompt_cache_template_version,
     ]
-    return f"{PROMPT_CACHE_VERSION}:prompt:{_sha256('|'.join(parts))}"
+    return f"pc:v3:prompt:{_sha256('|'.join(parts))}"
 
 
 def get_answer(question: str, image_hash: str, context: str, index_fingerprint: str) -> str | None:

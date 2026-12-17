@@ -40,7 +40,7 @@ def test_run_single_retrieval_pass(monkeypatch):
     assert calls == [5]   # trước D27: 5 rồi 10 khi LLM chấm "chưa đủ"
 
 
-def test_run_empty_falls_back_to_lexical_and_is_insufficient(monkeypatch):
+def test_run_empty_returns_insufficient_after_one_attempt(monkeypatch):
     from sict_crawler.repository import vector_store
     from sict_crawler.service.retrieval import retriever
 
@@ -49,7 +49,7 @@ def test_run_empty_falls_back_to_lexical_and_is_insufficient(monkeypatch):
     kw = []
     monkeypatch.setattr(vector_store, "keyword_search", lambda *a, **k: kw.append(a) or [])
     res = _agent.run("xyzabc không tồn tại?", 5)
-    assert kw and res["attempts"] == 2
+    assert not kw and res["attempts"] == 1
     assert res["sufficient"] is False and res["context"] == ""
 
 
@@ -63,21 +63,19 @@ def test_run_insufficient_when_question_terms_missing(monkeypatch):
     assert _agent.run("Học phí học kỳ phụ?", 5)["sufficient"] is True
 
 
-def test_run_insufficient_keeps_only_coupled_media(monkeypatch):
-    """C: câu ngoài phạm vi đòi ảnh ("cho xem ảnh tháp Eiffel", `sufficient` False) không còn ảnh ngẫu nhiên; ảnh thuộc
-    bài chữ đứng đầu vẫn giữ. Câu đủ bằng chứng không bị đụng."""
+def test_matching_image_does_not_supply_chart_values(monkeypatch):
     from sict_crawler.service.retrieval import retriever, router
 
-    text = [Source(url="https://x/a", title="Học phí", kind="text", score=0.9, excerpt="học phí học kỳ phụ",
-                   content="học phí học kỳ phụ", cosine=0.8)]
-    media = [Source(url="i1", title="Học phí", kind="image", score=0.3, parent_url="https://x/a", via="doc"),
-             Source(url="i2", title="Khác", kind="image", score=0.3, parent_url="https://x/z", via="clip")]
-    route = router.Route(media="required", outputs=["text", "image"])
-    monkeypatch.setattr(retriever, "retrieve", lambda *a, **k: (text, list(media), route))
-    res = _agent.run("Cho xem ảnh tháp Eiffel?", 5)
-    assert res["sufficient"] is False and [m.url for m in res["media"]] == ["i1"] and "(image)" in res["context"]
-    res = _agent.run("Học phí học kỳ phụ?", 5)
-    assert res["sufficient"] is True and [m.url for m in res["media"]] == ["i1", "i2"]
+    matched = Source(url="i1", title="Biểu đồ tuyển sinh", kind="image", score=.95, via="i2i", cosine=.95,
+                     excerpt="media/chart-5.png")
+    route = router.Route(media="optional", inputs=["text", "image"], outputs=["image"])
+    monkeypatch.setattr(retriever, "retrieve", lambda *a, **k: ([], [matched], route))
+
+    result = _agent.run("Giá trị cột trong biểu đồ tuyển sinh là bao nhiêu?", 5, "image")
+    assert result["media"] == [matched] and result["sufficient"] is False
+    assert "chưa có số liệu" in result["log"][-1]
+    assert "media/chart-5.png" not in result["context"]
+    assert _agent.run("", 5, "image")["sufficient"] is True
 
 
 def test_evidence_weak_top_cosine_flags_partial():
@@ -195,9 +193,9 @@ if __name__ == "__main__":
     mp = _MP()
     try:
         for t in (test_run_does_not_call_llm_judge, test_run_single_retrieval_pass,
-                  test_run_empty_falls_back_to_lexical_and_is_insufficient,
+                  test_run_empty_returns_insufficient_after_one_attempt,
                   test_run_insufficient_when_question_terms_missing,
-                  test_run_insufficient_keeps_only_coupled_media):
+                  test_matching_image_does_not_supply_chart_values):
             t(mp)
             mp.undo()
             print("OK —", t.__name__)

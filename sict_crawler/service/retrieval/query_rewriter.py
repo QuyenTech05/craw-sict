@@ -12,6 +12,8 @@ Pieces:
 from __future__ import annotations
 
 import re
+
+from sict_crawler.core.text import fold
 import unicodedata
 
 # Rule-based fallback when LLM rewrite fails
@@ -49,6 +51,22 @@ def _terms(text: str) -> list[str]:
             seen.add(w)
             out.append(w)
     return out
+
+
+_FOLLOW_UP = re.compile(
+    r"^(?:the con|con|vay|the thi|tiep theo)\b|"
+    r"\b(?:nguoi|nganh|chuong trinh|su kien|truong|tai lieu|bai viet|no|phan|muc|cai) (?:do|ay|nay|tren)\b"
+)
+
+
+def prepare_question(question: str, previous_question: str = "", *, has_image: bool = False) -> str:
+    """Giữ nguyên câu hiện tại và bổ sung chủ đề trước nếu có tham chiếu hội thoại."""
+    normalized = fold(question)
+    if not previous_question or not _FOLLOW_UP.search(normalized):
+        return question
+    if has_image and re.search(r"\b(?:anh|hinh|bieu do) (?:nay|tren|dinh kem)\b", normalized):
+        return question
+    return f"{question}\n{previous_question}"
 
 
 def rewrite(question: str, *, allow_llm: bool = True) -> dict:
@@ -111,37 +129,42 @@ def name_phrases(question: str, min_words: int = 2) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _key(r: dict) -> tuple:
-    return (r.get("url", ""), r.get("chunk_id", r.get("media_id", "")))
+def _key(hit: dict) -> tuple:
+    if hit.get("chunk_id") is not None:
+        return ("chunk", hit["chunk_id"])
+    if hit.get("_pid") is not None:
+        return ("point", hit.get("_col"), hit["_pid"])
+    if hit.get("caption_id") is not None:
+        return ("caption", hit["caption_id"])
+    if hit.get("media_id") is not None:
+        return ("media", hit.get("url"), hit["media_id"])
+    return ("source", hit.get("url"), hit.get("idx"), hit.get("content") or hit.get("text"))
 
 
 def dedupe_hits(hits: list[dict]) -> list[dict]:
-    """Bỏ hit trùng (cùng url + chunk/media), giữ thứ tự và hit đầu tiên."""
+    """Giữ hit đầu tiên của mỗi chunk hoặc point."""
     seen: dict[tuple, dict] = {}
-    for h in hits:
-        seen.setdefault(_key(h), h)
+    for hit in hits:
+        seen.setdefault(_key(hit), hit)
     return list(seen.values())
 
 
 def _rrf(*hit_lists: list[dict], k: int = 60) -> list[dict]:
-    """Reciprocal Rank Fusion of N ranked hit lists."""
+    """Gộp theo hạng; mỗi chunk chỉ đóng góp một lần trong một danh sách."""
+    ranked = [dedupe_hits(hits) for hits in hit_lists if hits]
+    if len(ranked) <= 1:
+        return ranked[0] if ranked else []
+
     scores: dict[tuple, float] = {}
     best: dict[tuple, dict] = {}
-    for hits in hit_lists:
-        for rank, r in enumerate(hits):
-            scores[_key(r)] = scores.get(_key(r), 0.0) + 1.0 / (k + rank + 1)
-            b = best.setdefault(_key(r), r)
-            # cosine câu hỏi↔điểm (dense_score) lấy từ BẤT KỲ danh sách dense nào có nó: hit vào trước qua BM25 vẫn
-            # mang cosine → Source.cosine / raw_score đầy đủ cho evidence (2026-11-05: đoạn đúng của nhánh tên vào
-            # qua BM25 trước, cosine None, `sufficient` lật False dù ngữ cảnh đúng)
-            if b is not r and b.get("dense_score") is None and r.get("dense_score") is not None:
-                best[_key(r)] = {**b, "dense_score": r["dense_score"]}
-    out = []
-    for kk, s in sorted(scores.items(), key=lambda x: -x[1]):
-        h = dict(best[kk])
-        h["score"] = s  # RRF score, comparable only within text group
-        out.append(h)
-    return out
+    for hits in ranked:
+        for rank, hit in enumerate(hits, 1):
+            key = _key(hit)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+            original = best.setdefault(key, hit)
+            if original.get("dense_score") is None and hit.get("dense_score") is not None:
+                best[key] = {**original, "dense_score": hit["dense_score"]}
+    return [{**best[key], "score": scores[key]} for key in sorted(scores, key=scores.get, reverse=True)]
 
 
 def hybrid_search_text(tvec: list[float] | None, terms: list[str], limit: int = 8,

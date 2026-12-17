@@ -13,28 +13,11 @@ TXT, IMG = [1.0, 0.0], [0.0, 1.0]
 def mm(monkeypatch):
     e = get_settings().embedding
     monkeypatch.setattr(e, "backend", "api")
-    calls = {"hybrid": [], "images": [], "text": []}
+    calls = {"bm25": [], "images": [], "text": []}
     monkeypatch.setattr(cache, "get", lambda k: None)
     monkeypatch.setattr(cache, "put", lambda *a, **k: None)
     monkeypatch.setattr(embedder, "embed_query", lambda q: TXT)
     monkeypatch.setattr(embedder, "embed_query_image_base64", lambda b: [IMG])
-    monkeypatch.setattr(query_rewriter, "rewrite", lambda q: {"rewritten": q, "terms": q.split(), "route_llm": None})
-    monkeypatch.setattr(query_rewriter, "rerank_text", lambda h, q, top_n=5, **k: [dict(x, raw_score=0.9) for x in h])
-
-    def hybrid(tvec, terms, limit=8, filter_document_id=None, query_filter=None, text=None,
-               graph_filter=None, extra_vecs=None, alt_queries=None, scope_filter=None, phrases=None):
-        calls["hybrid"].append((tvec, extra_vecs))
-        out = []
-        if tvec is not None:
-            out.append({"url": "https://x/vn/hoc-phi", "title": "Học phí", "content": "học phí 2026", "score": 0.9,
-                        "document_id": 1, "chunk_id": "c1", "heading_path": ["Mức thu"]})
-        for via, _ in extra_vecs or []:                              # hit từ vector ảnh: một đủ ngưỡng, một dưới i2t_min
-            out += [{"url": "https://x/vn/su-kien", "title": "Sự kiện", "content": "ảnh sự kiện", "score": 0.5,
-                     "document_id": 5, "chunk_id": "c5", "via": via},
-                    {"url": "https://x/vn/khac", "title": "Khác", "content": "x", "score": 0.1,
-                     "document_id": 9, "chunk_id": "c9", "via": via}]
-        return out
-    monkeypatch.setattr(query_rewriter, "hybrid_search_text", hybrid)
 
     def doc_filter(flt):
         """document_id MatchAny trong Filter (lượt _doc_media) → tập bài; None = không lọc theo bài."""
@@ -60,32 +43,49 @@ def mm(monkeypatch):
     monkeypatch.setattr(vector_store, "search_images", images)
 
     def search_text(vec, limit=8, filter_document_id=None, query_filter=None, collection=None):
-        calls["text"].append((vec, filter_document_id))
-        return [{"url": "https://x/vn/su-kien", "title": "Sự kiện", "content": "đoạn sát ảnh", "score": 0.8,
-                 "document_id": filter_document_id, "chunk_id": f"link{filter_document_id}", "kind": "text"}]
+        calls["text"].append((vec, collection))
+        if collection == get_settings().qdrant.collection_ocr:
+            return []
+        if vec == TXT:
+            return [{"url": "https://x/vn/hoc-phi", "title": "Học phí", "content": "học phí 2026", "score": 0.9,
+                     "document_id": 1, "chunk_id": "c1", "heading_path": ["Mức thu"]}]
+        return [{"url": "https://x/vn/su-kien", "title": "Sự kiện", "content": "ảnh sự kiện", "score": 0.5,
+                 "document_id": 5, "chunk_id": "c5"},
+                {"url": "https://x/vn/khac", "title": "Khác", "content": "x", "score": 0.1,
+                 "document_id": 9, "chunk_id": "c9"}]
     monkeypatch.setattr(vector_store, "search_text", search_text)
-    monkeypatch.setattr(vector_store, "scroll_text", lambda *a, **k: [])        # không chạm Qdrant thật: ảnh chưa có block
-    monkeypatch.setattr(vector_store, "keyword_search", lambda *a, **k: [])
-    monkeypatch.setattr(vector_store, "has_sparse", lambda *a, **k: True)
+    monkeypatch.setattr(vector_store, "scroll_text", lambda *a, **k: [])
+
+    def bm25(query, **kwargs):
+        calls["bm25"].append(query)
+        return []
+    monkeypatch.setattr(vector_store, "search_sparse", bm25)
     return calls
 
 
 def test_u3_u4_image_only(mm):
     t, m, route = retriever.retrieve("", 5, "AAAA")
     assert route.inputs == ["image"] and route.outputs == ["text", "image"] and route.media == "required"
-    tvec, extra = mm["hybrid"][0]
-    assert tvec is None and extra == [("i2t", IMG)]                       # không có nhánh chữ, chỉ vector ảnh
+    assert mm["bm25"] == []
     assert [s.url for s in t][0] == "https://x/vn/su-kien"                # chunk của bài chứa ảnh giống đứng đầu
-    assert t[0].via == "i2i-doc" and "https://x/vn/khac" not in [s.url for s in t]   # hit dưới i2t_min bị lọc
+    assert t[0].via == "i2t" and "https://x/vn/khac" not in [s.url for s in t]   # hit dưới i2t_min bị lọc
     assert [s.media_key for s in m] == ["sim1"] and m[0].via == "i2i"     # ảnh giống ≥ i2i_min; ảnh 0.4 bị loại
-    assert mm["text"] == [(IMG, 5)]                                       # chỉ kéo đoạn của bài có ảnh giống
+    assert mm["text"] == [(IMG, get_settings().qdrant.collection_text)]                                       # chỉ kéo đoạn của bài có ảnh giống
+
+
+def test_ocr_supplies_one_bm25_query_and_keeps_image_legs(mm):
+    t, m, route = retriever.retrieve("Đọc chữ trên ảnh này", 1, "AAAA", ocr_text="Hội thảo AI 2026")
+    assert mm["bm25"] == ["Đọc chữ trên ảnh này\nHội thảo AI 2026"]
+    assert {tuple(vec) for vec, _ in mm["text"]} == {tuple(TXT), tuple(IMG)}
+    assert m[0].media_key == "sim1" and len(t) == len(m) == 1
+    assert route.inputs == ["text", "image"]
 
 
 def test_u2_text_to_image(mm):
     t, m, route = retriever.retrieve("Cho xem ảnh học phí", 5)
     assert route.inputs == ["text"] and route.media == "required"
-    assert mm["images"] == [TXT, TXT]               # vector chữ tìm trong collection ảnh + trong ảnh của bài đứng đầu (A)
-    assert [(s.media_key, s.via) for s in m] == [("t2i1", "doc"), ("t2i-far", "clip")]   # ảnh của bài chữ đứng đầu trước
+    assert mm["images"] == [TXT]               # vector chữ tìm trong collection ảnh + trong ảnh của bài đứng đầu (A)
+    assert [(s.media_key, s.via) for s in m] == [("t2i1", "clip")]   # ảnh của bài chữ đứng đầu trước
     assert m[0].parent_url == "https://x/vn/hoc-phi"  # bài cha = bài chữ đã kéo ảnh lên
     assert t[0].heading_path == ["Mức thu"] and t[0].via == "text"
 
@@ -93,13 +93,13 @@ def test_u2_text_to_image(mm):
 def test_u5_u6_u7_text_plus_image(mm):
     t, m, route = retriever.retrieve("học phí", 5, "AAAA")                     # route chữ = none → nâng optional vì có ảnh
     assert route.inputs == ["text", "image"] and route.media == "optional"
-    tvec, extra = mm["hybrid"][0]
-    assert tvec == TXT and extra == [("i2t", IMG)]                        # U5: RRF dense chữ + dense ảnh
+    assert {tuple(vec) for vec, _ in mm["text"]} == {tuple(TXT), tuple(IMG)}
+    assert mm["bm25"] == ["học phí"]
     keys = [s.media_key for s in m]
     assert "sim1" in keys                                                 # U6: ảnh giống không bị buộc thuộc top bài chữ
     assert "t2i-far" not in keys and "t2i1" in keys                       # ảnh chữ→ảnh vẫn phải thuộc bài chữ đứng đầu
     assert route.outputs == ["text", "image"]                             # U7
-    assert t[0].via == "i2i-doc" and t[0].url == "https://x/vn/su-kien"   # "ảnh này là gì?": bài chứa ảnh lên đầu
+    assert {s.via for s in t} == {"text", "i2t"}
 
 
 def test_broken_image_only_returns_empty(mm, monkeypatch):

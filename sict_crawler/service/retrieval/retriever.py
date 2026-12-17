@@ -1,5 +1,4 @@
-"""Truy xuất lai (D17/D20/D21): viết lại câu hỏi → dense + BM25 RRF → ưu tiên metadata → media qua router;
-ảnh người dùng gửi (U3–U7) → ảnh giống + chữ của bài chứa ảnh. Kết quả cache Redis theo câu hỏi."""
+"""Truy xuất v3: dense và BM25 cho chữ, chọn media theo độ khớp và bài nguồn."""
 from __future__ import annotations
 
 import hashlib
@@ -10,9 +9,8 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
-from functools import lru_cache
 
+from sict_crawler.core import sparse
 from sict_crawler.core.config import get_settings
 from sict_crawler.core.text import fold
 from sict_crawler.model.schemas import Source
@@ -46,18 +44,8 @@ def query_cache_key(question: str, top_k: int, filters_key: str = "", index: str
         index = f"{index}|eval:{namespace}"
     if scope := OCR_CACHE_SCOPE.get():
         index = f"{index}|ocr:{scope}"
-    return "q:v14:" + hashlib.sha256(   # v14: không tái sử dụng cache trước khi ghi trạng thái ảnh
-        f"{question}\x00{top_k}\x00{filters_key}\x00{index}".encode()).hexdigest()
-
-
-def _graph_filter(keys: list[str], field: str = "entities", all_of: bool = False):
-    """Lọc payload theo thực thể: bất kỳ (OR) hoặc tất cả (AND — câu hỏi nêu ≥ 2 thực thể)."""
-    from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
-    if not keys or (all_of and len(keys) < 2):
-        return None
-    if all_of:
-        return Filter(must=[FieldCondition(key=field, match=MatchValue(value=k)) for k in keys])
-    return Filter(must=[FieldCondition(key=field, match=MatchAny(any=keys))])
+    identity = json.dumps([question, top_k, filters_key, index], ensure_ascii=False)
+    return "q:v15:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
 def _media_candidates(img_query_vecs: list[list[float]], terms: list[str], limit: int,
@@ -101,7 +89,7 @@ def _media_candidates(img_query_vecs: list[list[float]], terms: list[str], limit
         except Exception:
             hits = []
         return [{**h, "modality": "caption_kw", "raw_score": None} for h in hits if h.get("kind") == "media_caption"]
-    if allowed_legs is None or "caption" in allowed_legs:
+    if (text or terms) and (allowed_legs is None or "caption" in allowed_legs):
         calls.append(captions)
     if wants_video and caption_vec is not None and (allowed_legs is None or "video" in allowed_legs):
         vcap = vector_store._and(cap_only, Filter(must=[FieldCondition(key="media_kind", match=MatchValue(value="video"))]))
@@ -117,50 +105,6 @@ def _media_candidates(img_query_vecs: list[list[float]], terms: list[str], limit
     if max_calls is not None:
         calls = calls[:max(0, max_calls)]
     return [h for part in vector_store.parallel(calls) for h in part]
-
-
-@lru_cache(maxsize=4)
-def _alias_from_file(path: str, mtime: int, min_confidence: float):
-    from sict_crawler.service.retrieval.entity_index import AliasIndex, load_alias_index
-    index = load_alias_index(path)
-    return AliasIndex(index.entries, min_confidence=min_confidence)
-
-
-def _plan_context(question: str, has_image: bool, filters: dict | None):
-    """Best-effort feature context. Thiếu artifact giữ deterministic router, không fail request."""
-    from pathlib import Path
-    from sict_crawler.service.retrieval import query_understanding, planner
-    from sict_crawler.service.graph import graph as G
-
-    settings = get_settings().retrieval
-    alias_index = None
-    if settings.entity_index_enabled and settings.entity_alias_path:
-        try:
-            path = Path(settings.entity_alias_path)
-            alias_index = _alias_from_file(str(path.resolve()), path.stat().st_mtime_ns,
-                                           settings.entity_alias_min_confidence)
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-            _LOG.warning("retrieval_alias_index_unavailable")
-    understanding = query_understanding.understand(question, has_image=has_image,
-                                                   filters=filters, alias_index=alias_index)
-    # Shadow tính plan thật để quan sát, chỉ candidate mới dùng plan để truy vấn.
-    # Concept graph D33 có matcher độc lập với alias entity. Dùng cùng tín hiệu
-    # đang phục vụ legacy để planner không vô tình bỏ phiếu RRF của graph.
-    graph_concepts = G.match_question(question, understanding.rewritten_question)
-    plan = planner.make_plan(understanding, enabled=True, settings=settings,
-                             has_graph_concepts=bool(graph_concepts))
-    return understanding, plan
-
-
-def _planner_cache_suffix(plan) -> str:
-    """Fingerprint thay đổi khi mode, graph/alias/rerank/leg policy thay đổi."""
-    settings = get_settings().retrieval
-    config = (plan.mode, plan.text_legs, plan.media_legs, plan.rerank_profile,
-              plan.max_qdrant_calls, plan.text_candidate_limit, plan.media_candidate_limit,
-              settings.entity_index_enabled, settings.entity_alias_path,
-              settings.entity_alias_min_confidence, settings.media_coupled_optional,
-              settings.rerank_top_n, settings.rerank_timeout_ms)
-    return "|planner:v1:" + hashlib.sha256(repr(config).encode()).hexdigest()[:16]
 
 
 def retrieve_with_plan(question, plan, *, text_kwargs: dict,
@@ -304,35 +248,35 @@ def _query_image_vec(b64: str | None) -> list[float] | None:
     return v[0] if v else None
 
 
-def _image_block(media_key: str | None, doc_id: int) -> int | None:
+def _image_block(media_key: str | None, doc_id: int, qf=None) -> int | None:
     """Block chứa ảnh `media_key` trong bài `doc_id` (D23), đọc từ điểm caption của ảnh đó — điểm ảnh chung
     nhiều bài nên không mang vị trí. None = dữ liệu cũ chưa có cấu trúc."""
     from qdrant_client.models import FieldCondition, Filter, MatchValue
     if not media_key:
         return None
     try:
-        caps = vector_store.scroll_text(Filter(must=[
+        caps = vector_store.scroll_text(vector_store._and(qf, Filter(must=[
             FieldCondition(key="kind", match=MatchValue(value="media_caption")),
             FieldCondition(key="media_key", match=MatchValue(value=media_key)),
-            FieldCondition(key="document_id", match=MatchValue(value=doc_id))]), limit=4,
+            FieldCondition(key="document_id", match=MatchValue(value=doc_id))])), limit=4,
             collection=vector_store.ocr_collection())
     except Exception:
         return None
     return next((c["block_idx"] for c in caps if c.get("block_idx") is not None), None)
 
 
-def _doc_chunks(doc_id) -> list[dict]:
+def _doc_chunks(doc_id, qf=None) -> list[dict]:
     """Mọi chunk chữ (không caption) của 1 bài trong collection chữ đang phục vụ."""
     from qdrant_client.models import FieldCondition, Filter, MatchValue
     try:
-        return [c for c in vector_store.scroll_text(Filter(must=[
-            FieldCondition(key="document_id", match=MatchValue(value=doc_id))]),
+        return [c for c in vector_store.scroll_text(vector_store._and(qf, Filter(must=[
+            FieldCondition(key="document_id", match=MatchValue(value=doc_id))])),
             collection=get_settings().qdrant.collection_text) if c.get("kind") != "media_caption"]
     except Exception:
         return []
 
 
-def list_neighbors(hits: list[dict], n_docs: int, window: int = 1) -> list[dict]:
+def list_neighbors(hits: list[dict], n_docs: int, window: int = 1, qf=None) -> list[dict]:
     """Câu liệt kê (thử nghiệm 2026-11-02): đoạn liền trước / liền sau (±window theo `idx`) của các đoạn thuộc `n_docs`
     bài đứng đầu. Phần mở đầu khớp câu hỏi, còn danh sách hay nằm ở đoạn kế bên; mỗi bài chỉ lấy 1 đoạn nên mất.
     Bỏ đoạn đã có trong `hits`. Trả về theo thứ tự bài rồi `idx`, gắn via="neighbor"."""
@@ -342,24 +286,17 @@ def list_neighbors(hits: list[dict], n_docs: int, window: int = 1) -> list[dict]
     for d in docs:
         mine = {h.get("idx") for h in hits if h.get("document_id") == d}
         want = {i + o for i in mine if i is not None for o in range(-window, window + 1) if o}
-        for c in sorted(_doc_chunks(d), key=lambda c: c.get("idx", 0)):
+        for c in sorted(_doc_chunks(d, qf), key=lambda c: c.get("idx", 0)):
             if c.get("idx") in want and (d, c.get("idx")) not in have:
                 out.append({**c, "via": "neighbor", "score": 0.0})
                 have.add((d, c.get("idx")))
     return out
 
 
-def _chunks_around(doc_id: int, block_idx: int, limit: int = 2) -> list[dict]:
+def _chunks_around(doc_id: int, block_idx: int, limit: int = 2, qf=None) -> list[dict]:
     """Chunk chữ sát ảnh ở block `block_idx` (D24 — ngữ cảnh phụ cận để ánh xạ ảnh về trang): chunk có block
     nằm trong khoảng của nó trước; ảnh ở ranh giới giữa hai chunk thì lấy chunk liền trước + liền sau."""
-    from qdrant_client.models import FieldCondition, Filter, MatchValue
-    try:
-        chunks = [c for c in vector_store.scroll_text(Filter(must=[
-            FieldCondition(key="document_id", match=MatchValue(value=doc_id))]),
-            collection=get_settings().qdrant.collection_text)
-            if c.get("block_range") and c.get("kind") != "media_caption"]
-    except Exception:
-        return []
+    chunks = [chunk for chunk in _doc_chunks(doc_id, qf) if chunk.get("block_range")]
     inside = [c for c in chunks if c["block_range"][0] <= block_idx <= c["block_range"][1]]
     if inside:
         return inside[:limit]
@@ -368,23 +305,27 @@ def _chunks_around(doc_id: int, block_idx: int, limit: int = 2) -> list[dict]:
     return [c for c in (before, after) if c][:limit]
 
 
-def _linked_doc_hits(ivec: list[float], kept: list[dict], qf) -> list[dict]:
+def _linked_doc_hits(ivec: list[float], kept: list[dict], qf, text_hits=()) -> list[dict]:
     """U4/D24: bài chứa ảnh giống ảnh người dùng gửi → đoạn chữ gần ảnh đó (theo block) làm ngữ cảnh; ảnh chưa
     có vị trí block thì lấy đoạn giống vector ảnh nhất của bài. Điểm = độ giống của ảnh."""
     from sict_crawler.service.retrieval import router
     linked: list[dict] = []
-    pairs = list(dict.fromkeys((d, h.get("media_key")) for h in kept if h.get("modality") == "i2i"
-                               for d in router._docs_of(h)))[:3]
-    for d, media_key in pairs:
+    pairs = {(d, h.get("media_key")): h for h in kept if h.get("modality") == "i2i"
+             for d in router._docs_of(h)}
+    pairs = list(pairs.items())[:3]
+    known_docs = {str(h.get("document_id")) for h in text_hits}
+    for (d, media_key), media in pairs:
+        if not d.isdigit():
+            continue
         hits = []
-        blk = _image_block(media_key, int(d))
+        blk = media.get("block_idx") if "block_idx" in media else _image_block(media_key, int(d), qf)
         if blk is not None:
-            hits = _chunks_around(int(d), blk)
-        if not hits:
+            hits = _chunks_around(int(d), blk, qf=qf)
+        if not hits and d not in known_docs:
             try:
                 hits = [h for h in vector_store.search_text(
                     ivec, limit=2, filter_document_id=int(d), query_filter=qf,
-                    collection=get_settings().qdrant.collection_text) if h.get("kind") != "media_caption"]
+                    collection=get_settings().qdrant.collection_text) if h.get("kind") != "media_caption" and h["score"] >= get_settings().router.i2t_min]
             except Exception:
                 hits = []
         linked += [{**h, "via": "i2i-doc"} for h in hits]
@@ -447,189 +388,214 @@ def diversify(hits: list[dict], top_k: int, per_doc: int, dominant=None, dominan
     return head + rest
 
 
-def retrieve(question: str, top_k: int = 5,
-             query_image_b64: str | None = None, filters: dict | None = None, *, route_override=None):
-    """→ (text_sources, media_sources, route). Text: rewrite → dense + keyword RRF → rerank → ưu tiên
-    mềm metadata. Media theo router D17: ý định `none` bỏ hẳn nhánh media; còn lại chặn theo bằng chứng
-    (router.gate, điểm gốc theo loại, gắn với bài chữ đứng đầu).
+def _scope_media(hits: list[dict], text_hits: list[dict], qf) -> list[dict]:
+    """Khi có filter, ghim mỗi ảnh dùng chung vào một bài thực sự khớp toàn bộ điều kiện."""
+    from qdrant_client.models import FieldCondition, Filter, MatchAny
+    from sict_crawler.service.retrieval import router
 
-    Đa phương thức (D21, embedding.backend=api, chữ+ảnh chung không gian): ảnh gửi lên vừa tìm ảnh giống
-    (i2i), vừa tìm chunk/caption (i2t), và kéo chunk của BÀI chứa ảnh gần trùng (i2i-doc); chỉ có ảnh
-    (question rỗng) → ra cả ảnh lẫn chữ qua jina-clip-v2.
+    if qf is None:
+        return hits
+    text_docs = {str(hit.get("document_id")): hit for hit in reversed(text_hits)}
+    validated = {}
+    output = []
+    for hit in hits:
+        if hit.get("kind") == "media_caption":
+            # Caption là point của đúng một bài, đã lọc tại Qdrant.
+            output.append(hit)
+            continue
+        ids = tuple(dict.fromkeys(int(d) for d in router._docs_of(hit) if d.isdigit()))
+        if not ids:
+            continue
+        if ids not in validated:
+            doc = next((doc for doc in text_docs.values() if doc.get("document_id") in ids), None)
+            if doc is None:
+                doc_filter = Filter(must=[FieldCondition(key="document_id", match=MatchAny(any=list(ids)))])
+                docs = vector_store.scroll_text(vector_store._and(qf, doc_filter), limit=1,
+                                                collection=get_settings().qdrant.collection_text)
+                doc = docs[0] if docs else None
+            validated[ids] = doc
+        doc = validated[ids]
+        if doc:
+            # Tiêu đề/caption tổng hợp của point ảnh có thể đến từ lần xuất hiện khác.
+            output.append({**hit, "document_id": doc["document_id"], "doc_id": doc["document_id"],
+                           "page_url": doc["url"], "page_urls": [doc["url"]],
+                           "title": doc.get("title", ""), "caption": "", "section": doc.get("section"),
+                           "published_at": doc.get("published_at")})
+    return output
 
-    Cache Redis 10p theo (question, top_k, filters, hash ảnh).
-    """
-    from sict_crawler.service.retrieval import query_rewriter, router
-    rc = get_settings().router
-    settings = get_settings().retrieval
-    candidate = settings.planner_mode == "candidate"
-    understanding = plan = None
-    if settings.planner_mode in {"shadow", "candidate"}:
+
+def _search_media(tvec, ivec, qf, limit, wants_video):
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    cfg = get_settings().qdrant
+    image_filter, caption_filter = qf, qf
+    if wants_video:
+        image_filter = vector_store._and(qf, Filter(must=[
+            FieldCondition(key="kind", match=MatchValue(value="video_frame"))]))
+        caption_filter = vector_store._and(qf, Filter(must=[
+            FieldCondition(key="media_kind", match=MatchValue(value="video"))]))
+
+    def images(vec, modality, flt):
+        return [{**hit, "modality": modality, "raw_score": hit["score"]}
+                for hit in vector_store.search_images(vec, limit=limit, query_filter=flt)]
+
+    def captions():
         try:
-            understanding, plan = _plan_context(question, bool(query_image_b64), filters)
-        except (ValueError, TypeError):
-            _LOG.exception("retrieval_planner_fallback")
-            candidate = False
-    if plan is not None and settings.planner_mode == "shadow":
-        _LOG.info("retrieval_shadow mode=%s confidence=%.2f", plan.mode, understanding.confidence)
-    has_text = bool(question.strip())
-    # metadata: lọc cứng chỉ từ `filters` caller truyền; câu hỏi chỉ cho ưu tiên mềm (filters.py)
-    f = F.merge(F.from_request(filters), F.infer(question))
-    qf = F.to_qdrant(f)
-    index = index_tag() + _planner_cache_suffix(plan) if candidate and plan is not None else None
-    ck = query_cache_key(question, top_k, f.cache_key() + _image_tag(query_image_b64), index=index)
-    hit = cache.get(ck) if route_override is None else None
-    if hit:
-        try:
-            d = json.loads(hit)
-            return ([Source(**s) for s in d["text"]], [Source(**s) for s in d["media"]],
-                    router.Route(**d["route"]))
+            return [{**hit, "modality": "caption", "raw_score": hit["score"]}
+                    for hit in vector_store.search_text(tvec, limit=limit, query_filter=caption_filter,
+                                                        collection=cfg.collection_ocr)]
         except Exception:
-            pass
-    # ảnh truy vấn (CPU, ~4 s ở 336 px) nhúng trong lúc phần chữ chạy (luật viết tắt, graph, nhúng câu hỏi)
-    ifut = (_STAGE_POOL.submit(contextvars.copy_context().run, _query_image_vec, query_image_b64)
-            if query_image_b64 else None)
-    if has_text:
-        r = query_rewriter.rewrite(question, allow_llm=False) if route_override is not None else query_rewriter.rewrite(question)
-        route = route_override or router.decide(question, r.get("route_llm"), has_image=bool(query_image_b64))
-        route.list_question = router.is_list_question(question)
-    else:   # chỉ ảnh (D21 U3+U4)
-        r = {"rewritten": "", "terms": [], "route_llm": None}
-        route = route_override or router.Route(media="required", source="image")
-    # graph khái niệm (D33): khái niệm nêu trong câu hỏi → thêm danh sách dense lọc theo khái niệm vào RRF
-    from sict_crawler.service.graph import graph as G
-    ents = G.match_question(question, r["rewritten"]) if has_text else []
-    ekeys = G.ekeys(ents)
-    route.entities = [e.name for e in ents]
-    if candidate and plan is not None and route_override is None:
-        if plan.mode == "text_only":
-            route.media = "none"
-        elif plan.mode == "text_grounded" and route.media == "none" and settings.media_coupled_optional:
-            route.media = "optional"
-    if query_image_b64 and route.media == "none" and not route.oos:
-        route.media = "optional"  # người dùng gửi ảnh → luôn xét media tương tự
-    if route.wants_file:
-        f.prefer_doc_types = ["attachment"]
+            _LOG.warning("retrieval_caption_search_unavailable", exc_info=True)
+            return []
 
-    # D27: câu hỏi liệt kê → nhiều nguồn hơn, mỗi bài 1 đoạn; còn lại tối đa per_doc_max đoạn / bài
-    gc = get_settings().retrieval
-    k = max(top_k, gc.list_top_k) if route.list_question else top_k
-    per_doc = 1 if route.list_question else gc.per_doc_max
-    # text leg: hybrid (dense + BM25 sparse + dense của ảnh truy vấn, RRF) → ưu tiên mềm metadata.
-    # D27: luôn tìm bằng CÂU GỐC; câu LLM viết lại (nếu khác sau khi bỏ dấu) chỉ thêm danh sách vào RRF → đổi/tắt LLM
-    # không đổi hẳn kết quả. Nhánh media vẫn dùng vector câu viết lại (rvec) như trước.
-    q0 = question.strip()
-    # câu không dấu đã khôi phục dấu (retrieval.restore_accents): nhánh dense nhúng câu có dấu; BM25 vẫn dùng câu gốc
-    tvec = embedder.embed_query(r.get("restored") or q0) if has_text else None
-    rvec, alt = tvec, []
-    if has_text and fold(r["rewritten"]).strip() != fold(q0):
-        rvec = embedder.embed_query(r["rewritten"])
-        alt = [(rvec, r["rewritten"])]
-    terms = list(dict.fromkeys(query_rewriter._terms(q0) + r["terms"])) if has_text else []
-    ivec = ifut.result() if ifut is not None else None
-    route.image_status = ('ok' if ivec is not None else 'embedding_failed') if query_image_b64 else 'none'
-    if query_image_b64 and ivec is None and not question.strip():
-        return [], [], router.Route(media="none", source="image", inputs=["image"], image_status='embedding_failed')
-    extra = [("i2t", ivec)] if ivec is not None else []
-    # nhánh media không cần kết quả chữ để TÌM (chỉ cần khi chặn bằng router.gate) → chạy song song với nhánh chữ
-    mfut = None
-    # số media tối đa theo ý định (router.media_cap): `none` = rc.none_max (mặc định 0 → không chạy nhánh media)
-    n_media = router.media_cap(route, top_k, rc.optional_max, rc.none_max)
-    img_query_vecs: list = []
-    clip_min, caption_min = rc.t2i_min, rc.t2c_min
-    if n_media > 0:
-        img_query_vecs = [rvec] if rvec is not None else []
-        image_vecs = [ivec] if ivec is not None else []
-        # ý định `none` (none_max > 0): chỉ ảnh của bài chữ đứng đầu (_doc_media), không tìm toàn collection
-        if route.media != "none" and (not candidate or plan.mode in {"media_first", "parallel_multimodal"}):
-            if not candidate:
-                mfut = _STAGE_POOL.submit(_media_candidates, img_query_vecs, r["terms"], max(top_k, 10), f,
-                                          r["rewritten"], image_vecs, route.wants_video, rvec)
-    # Planner path: hai nhóm chạy song song; text fusion giữ từng leg, media fusion độc lập.
-    media_planned = []
-    retrieval_trace = None
-    search_kwargs = dict(tvec=tvec, terms=terms,
-                         limit=(min(plan.text_candidate_limit, max(k * (3 if route.list_question else 2), 10))
-                                if candidate else max(k * (3 if route.list_question else 2), 10)),
-                         query_filter=qf, text=q0 or None,
-                         graph_filter=[_graph_filter(ekeys, all_of=True), _graph_filter(ekeys)],
-                         extra_vecs=extra, alt_queries=alt, scope_filter=F.scope_qdrant(f),
-                         phrases=(list(understanding.name_phrases) if candidate and understanding is not None
-                                  else query_rewriter.name_phrases(q0)) if has_text else None)
-    if candidate and plan is not None:
-        media_kwargs = None
-        if n_media > 0 and route.media != "none" and set(plan.media_legs) & {"image", "caption", "video"}:
-            media_kwargs = dict(img_query_vecs=img_query_vecs, terms=r["terms"],
-                                limit=min(plan.media_candidate_limit, max(top_k, 10)), f=f,
-                                text=r["rewritten"], image_vecs=image_vecs,
-                                wants_video=route.wants_video, caption_vec=rvec)
-        ranked_text, media_planned, retrieval_trace = retrieve_with_plan(
-            q0, plan, text_kwargs=search_kwargs, media_kwargs=media_kwargs)
-        t_hits = [cand.to_hit() for cand in ranked_text]
-    else:
-        t_hits = query_rewriter.hybrid_search_text(**search_kwargs)
-    # cụm tên riêng (2026-11-05): "Phạm Văn Tùng" → 1 danh sách dense chỉ trong đoạn chứa nguyên cụm (xem name_phrases)
-    if has_text:
-        # Candidate planner đã rerank theo profile riêng; chỉ bổ sung raw_score cho gate,
-        # không được để rerank cosine legacy đảo thứ tự candidate.
-        reranked = query_rewriter.rerank_text(
-            t_hits, r["rewritten"], top_n=len(t_hits),
-            reorder=(not candidate and not vector_store.has_sparse()), qvec=tvec)
-    else:   # chỉ ảnh: danh sách duy nhất là cosine ảnh↔chữ → lọc theo i2t_min, điểm gốc = cosine
-        reranked = [{**h, "raw_score": h["score"]} for h in t_hits if h["score"] >= rc.i2t_min]
-    boosted = F.apply_title_boost(F.apply_boost(reranked, f), q0) if has_text else F.apply_boost(reranked, f)
-    if f.latest and has_text:
-        # "thông báo mới nhất?": thứ tự theo nghĩa không biết ngày → bài mới nhất của mục lên đầu (năm nay và năm trước)
-        latest = vector_store.latest_text(f.prefer_sections, limit=k, since_year=date.today().year - 1)
-        got = {_doc_key(h) for h in latest}
-        boosted = [{**h, "via": "latest"} for h in latest] + [h for h in boosted if _doc_key(h) not in got]
-    chunks = demote_title_only([h for h in boosted if h.get("kind") != "media_caption"])
-    text_hits = diversify(chunks, k, per_doc, dominant_doc(chunks, gc.dominant_min), gc.dominant_doc_max)
-
-    kept: list[dict] = []
-    if n_media > 0:
-        top_hits = text_hits[:rc.optional_top_docs]
-        # A: ảnh của chính các bài chữ đứng đầu (1 lượt Qdrant sau nhánh chữ, ~10 ms) — trong lúc chờ nhánh media
-        dvec = img_query_vecs[0] if img_query_vecs and has_text else None
-        cands = _doc_media(dvec, [h.get("document_id") for h in top_hits], DOC_MEDIA_LIMIT, qf)
-        if mfut is not None:
-            cands += mfut.result()
-        if media_planned:
-            cands += [c.to_hit() for c in media_planned]
-        cands += [{**h, "modality": "caption" if has_text else "i2t"}
-                  for h in boosted if h.get("kind") == "media_caption"]
-        kept = router.gate(route, top_hits, cands, top_k, clip_min, caption_min, rc.optional_max,
-                           rc.i2i_min, rc.i2t_min, rc.none_max)
-        if candidate and plan is not None and plan.mode in {"media_first", "parallel_multimodal"}:
-            kept, n_links = _linked_media_hits(question, text_hits[:k], kept,
-                                               understanding.entities if understanding else (),
-                                               wants_video=route.wants_video)
-            if retrieval_trace is not None:
-                retrieval_trace["evidence"] = n_links
-                retrieval_trace["media_gate"] = len(kept)
-    msrcs = media_sources([_as_media(h) for h in kept])
-
-    # U4: ảnh giống ảnh người dùng gửi nằm trong bài nào → lấy đoạn gần ảnh nhất của bài đó làm ngữ cảnh
+    calls = []
     if ivec is not None:
-        linked = _linked_doc_hits(ivec, kept, qf)
-        # có chữ kèm ảnh ("ảnh này là sự kiện gì?"): đoạn của bài chứa ảnh khớp NHẤT lên đầu, bài của các ảnh giống
-        # kém hơn xếp sau kết quả chữ (ảnh sự kiện khác nhau cũng giống nhau ~0,9, dễ kéo nhầm bài)
-        lead = [h for h in linked if linked and h.get("document_id") == linked[0].get("document_id")]
-        rest = [h for h in linked if h not in lead]
-        text_hits = query_rewriter.dedupe_hits(linked + text_hits if not has_text else lead + text_hits + rest)
-    extra = list_neighbors(text_hits[:k], gc.list_neighbor_docs) if route.list_question and gc.list_neighbor_docs else []
-    tsrcs = text_sources(text_hits[:k] + extra)
-    route.inputs = [x for x, on in (("text", bool(question.strip())), ("image", bool(query_image_b64))) if on]
-    route.outputs = [x for x, on in (("text", bool(tsrcs)), ("image", bool(msrcs))) if on]
-    if retrieval_trace is not None:
+        calls.append(lambda: images(ivec, "i2i", image_filter))
+    if tvec is not None:
+        calls.extend((lambda: images(tvec, "clip", image_filter), captions))
+    return [hit for part in vector_store.parallel(calls) for hit in part]
+
+
+def _context_hits(text_hits, media_hits, ivec, qf, route, top_k, settings):
+    from sict_crawler.service.retrieval.query_rewriter import dedupe_hits
+
+    # Một đoạn gần ảnh khớp nhất có thể chứa nội dung ngoài phần caption.
+    linked = _linked_doc_hits(ivec, media_hits[:1], qf, text_hits) if ivec is not None else []
+    selected = dedupe_hits(linked + text_hits)[:top_k]
+    if route.list_question and settings.list_neighbor_docs and top_k > 1:
+        anchors = [h for h in selected[:settings.list_neighbor_docs]
+                   if not re.search(r"(?m)^\s*(?:[|*-]|\d+[.)]\s)", h.get("content") or "")]
+        neighbors = list_neighbors(anchors, settings.list_neighbor_docs, qf=qf)[:min(2, top_k - 1)]
+        selected = dedupe_hits(selected[:top_k - len(neighbors)] + neighbors + selected)[:top_k]
+    return selected
+
+
+def retrieve(question: str, top_k: int = 5,
+             query_image_b64: str | None = None, filters: dict | None = None, *,
+             route_override=None, ocr_text: str = "", original_question: str | None = None):
+    """Một truy vấn chữ, thêm tín hiệu ảnh khi có, trả riêng nguồn chữ và media."""
+    from sict_crawler.service.retrieval import accent, query_rewriter, router
+
+    cfg = get_settings()
+    rc, settings = cfg.router, cfg.retrieval
+    f = F.from_request(filters)
+    qf = F.to_qdrant(f)
+    q0 = question.strip()
+    intent = q0 if original_question is None else original_question
+    query = "\n".join(part for part in (q0, ocr_text) if part)
+    identity = json.dumps([q0, intent, ocr_text, _image_tag(query_image_b64)], ensure_ascii=False)
+    ck = query_cache_key(identity, top_k, f.cache_key())
+    if route_override is None and (cached := cache.get(ck)):
         try:
-            _LOG.info("retrieval_plan_trace %s", json.dumps(retrieval_trace))
-        except (TypeError, ValueError):
+            data = json.loads(cached)
+            return ([Source(**s) for s in data["text"]], [Source(**s) for s in data["media"]],
+                    router.Route(**data["route"]))
+        except (ValueError, KeyError, TypeError):
             pass
-    if route_override is None and route.image_status != 'embedding_failed':
+
+    if q0:
+        route = route_override or router.classify_rules(intent, has_image=bool(query_image_b64))
+    else:
+        route = route_override or router.Route(media="required", source="image")
+    if query_image_b64 and route.media == "none" and not route.oos:
+        route.media = "optional"
+    if not query_image_b64 and route.media == "optional" and route_override is None:
+        route.media = "none"
+    route.list_question = router.is_list_question(intent)
+    route.inputs = [name for name, value in (("text", q0), ("image", query_image_b64)) if value]
+    if route.oos:
+        return [], [], route
+
+    image_future = (_STAGE_POOL.submit(contextvars.copy_context().run, _query_image_vec, query_image_b64)
+                    if query_image_b64 else None)
+    # Một yêu cầu chỉ đích danh mục + "mới nhất" có thứ tự theo ngày.
+    inferred = F.infer(intent) if intent and not query_image_b64 else None
+    latest = inferred if inferred and inferred.latest else None
+    restored = accent.maybe_restore(query) if query and not latest and settings.restore_accents else None
+    tvec = embedder.embed_query(restored or query) if query and not latest else None
+    ivec = image_future.result() if image_future else None
+    route.image_status = ("ok" if ivec is not None else "embedding_failed") if image_future else "none"
+    limit = max(2 * top_k, 10)
+    n_media = router.media_cap(route, top_k, rc.optional_max, rc.none_max)
+    # Ảnh OCR bổ trợ tìm chữ; câu chỉ có ảnh vẫn ưu tiên so khớp ảnh trực tiếp.
+    media_future = (_STAGE_POOL.submit(_search_media, tvec if q0 else None, ivec, qf, limit, route.wants_video)
+                    if n_media and route.media != "none" else None)
+
+    def dense(vector, via):
+        hits = vector_store.search_text(vector, limit=limit, query_filter=qf,
+                                        collection=cfg.qdrant.collection_text)
+        return [{**hit, "dense_score": hit["score"], "via": via} for hit in hits
+                if hit.get("kind") != "media_caption" and (via != "i2t" or hit["score"] >= rc.i2t_min)]
+
+    def bm25():
+        try:
+            return [hit for hit in vector_store.search_sparse(query, limit=limit, query_filter=qf,
+                                                              collection=cfg.qdrant.collection_text)
+                    if hit.get("kind") != "media_caption"]
+        except Exception:
+            _LOG.warning("retrieval_bm25_unavailable", exc_info=True)
+            return []
+
+    if latest:
+        hits = [{**hit, "via": "latest"} for hit in
+                vector_store.latest_text(latest.prefer_sections, limit=top_k, query_filter=qf)]
+    else:
+        calls = []
+        if tvec is not None:
+            calls.append(lambda: dense(tvec, "text"))
+        if sparse.tokens(query):
+            calls.append(bm25)
+        if ivec is not None:
+            calls.append(lambda: dense(ivec, "i2t"))
+        hits = query_rewriter._rrf(*vector_store.parallel(calls))
+    per_doc = 1 if route.list_question else settings.per_doc_max
+    ranked = diversify(hits, top_k, per_doc)
+    top_text = ranked[:min(top_k, rc.optional_top_docs)]
+
+    kept = []
+    if n_media:
+        candidates = media_future.result() if media_future else []
+        ids = [h.get("document_id") for h in top_text]
+        top_ids = {str(doc) for doc in ids}
+        coupled_hit = any(top_ids.intersection(router._docs_of(hit)) and router.passes(
+            hit, rc.t2i_min, rc.t2c_min, rc.i2i_min, rc.i2t_min) for hit in candidates)
+        if tvec is not None and top_ids and not route.wants_video and not coupled_hit:
+            candidates += _doc_media(tvec, ids, DOC_MEDIA_LIMIT, qf)
+        candidates = _scope_media(candidates, top_text, qf)
+        kept = router.gate(route, top_text, candidates, top_k, rc.t2i_min, rc.t2c_min,
+                           rc.optional_max, rc.i2i_min, rc.i2t_min, rc.none_max, question=intent)
+        # Với ảnh khớp trực tiếp, caption theo đúng lần xuất hiện cung cấp chữ OCR/phụ đề.
+        kept = [_with_media_caption(hit, qf) if hit.get("modality") == "i2i" else hit for hit in kept]
+
+    text_hits = _context_hits(ranked, kept, ivec, qf, route, top_k, settings)
+    tsrcs, msrcs = text_sources(text_hits), media_sources([_as_media(hit) for hit in kept])
+    route.outputs = [name for name, value in (("text", tsrcs), ("image", msrcs)) if value]
+    if route_override is None and route.image_status != "embedding_failed":
         cache.put(ck, json.dumps({
-            "text": [s.model_dump() for s in tsrcs],
-            "media": [s.model_dump() for s in msrcs],
+            "text": [source.model_dump() for source in tsrcs],
+            "media": [source.model_dump() for source in msrcs],
             "route": route.to_dict(),
         }).encode(), QUERY_TTL)
     return tsrcs, msrcs, route
+
+
+def _with_media_caption(hit: dict, qf) -> dict:
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+    from sict_crawler.service.retrieval import router
+
+    docs = router._docs_of(hit)
+    field = "video_key" if hit.get("video_key") else "media_key"
+    if not docs or not docs[0].isdigit() or not hit.get(field):
+        return hit
+    flt = Filter(must=[FieldCondition(key=field, match=MatchValue(value=hit[field])),
+                       FieldCondition(key="document_id", match=MatchValue(value=int(docs[0])))])
+    try:
+        caps = vector_store.scroll_text(vector_store._and(qf, flt), limit=1,
+                                        collection=vector_store.ocr_collection())
+    except Exception:
+        return hit
+    if not caps:
+        return {**hit, "block_idx": None}
+    caption = caps[0]
+    return {**hit, "caption": caption.get("caption") or hit.get("caption"), "page_url": caption.get("page_url") or hit.get("page_url"),
+            "heading_path": caption.get("heading_path"), "block_idx": caption.get("block_idx")}
